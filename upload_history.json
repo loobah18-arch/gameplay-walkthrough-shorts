@@ -154,5 +154,18 @@
     "published": true,
     "youtube_id": "ViQUucpG10k",
     "status": "published"
+  },
+  {
+    "timestamp": "2026-11-29T15:51:52.813735+00:00",
+    "title": "The final decision | Cyberpunk 2077",
+    "game_name": "Cyberpunk 2077",
+    "source_video_id": "FxcnoRBwknY",
+    "cutscene_title": "The_final_decision_letterbox.mp4",
+    "top_question": "THE FINAL DECISION | COULD ANYONE SURVIVE THIS CONFRONTATION?",
+    "file": "The_final_decision_letterbox.mp4",
+    "duration": 55.0,
+    "published": true,
+    "youtube_id": "ENY45DB7kaE",
+    "status": "published"
   }
 ]
