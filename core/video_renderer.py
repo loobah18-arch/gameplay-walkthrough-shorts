@@ -4,6 +4,7 @@ Handles selective segment downloading via yt-dlp and builds professional filterg
 for 1:1 Square (Detroit Connor reference style) and 9:16 Vertical video.
 """
 import os
+import time
 import re
 import shlex
 import subprocess
@@ -182,8 +183,33 @@ class VideoRenderer:
         except Exception:
             return 0
 
+    @staticmethod
+    def _phone_route(on: bool) -> None:
+        """Send traffic through the user's phone (Tailscale exit node) only while downloading."""
+        node = os.environ.get("PHONE_EXIT_NODE", "").strip()
+        if not node:
+            return
+        cmd = ["sudo", "tailscale", "set", f"--exit-node={node if on else ''}"]
+        if on:
+            cmd.append("--exit-node-allow-lan-access=true")
+        try:
+            subprocess.run(cmd, capture_output=True, timeout=30)
+            if on:
+                time.sleep(2)
+            print(f"📱 Phone route {'ON' if on else 'off'}")
+        except Exception as exc:
+            print(f"⚠️ Could not switch phone route: {exc}")
+
     @classmethod
-    def download_video_section(
+    def download_video_section(cls, *args, **kwargs) -> str:
+        cls._phone_route(True)
+        try:
+            return cls._download_video_section(*args, **kwargs)
+        finally:
+            cls._phone_route(False)
+
+    @classmethod
+    def _download_video_section(
         cls,
         video_url: str,
         start_time: float,
@@ -256,6 +282,20 @@ class VideoRenderer:
             return None
 
         has_cookies = bool(cookies_path and os.path.isfile(cookies_path))
+
+        # Tier 0: through the phone's home/mobile IP the cookie-less visionos client
+        # serves real HD (1080p) while tv/web_safari tend to stall: try it first.
+        if os.environ.get("PHONE_EXIT_NODE", "").strip():
+            print("📱 [Tier 0] Phone route active: trying visionos for HD first...")
+            cmd0 = cls.build_ytdlp_download_cmd(
+                video_url=video_url, start_time=start_time, end_time=end_time,
+                output_filepath=output_filepath, cookies_path=None, proxy=proxy,
+                client_override="visionos", use_cookies=False,
+                format_spec="bestvideo[height<=1080]+bestaudio/best[height<=1080]/18/b",
+                use_download_sections=True,
+            )
+            if run_ytdlp(cmd0) and (got := accept("Tier 0 phone visionos")):
+                return got
 
         # Tier 1: Residential Proxy Routing (if configured)
         p = proxy or os.environ.get("YOUTUBE_PROXY")

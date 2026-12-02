@@ -210,7 +210,11 @@ jobs:
              && AFTER=$(curl -s -m 20 https://api.ipify.org) && [ -n "$AFTER" ] && [ "$AFTER" != "$BEFORE" ]; then
             echo "✅ Routing through phone $NODE (public IP $BEFORE → $AFTER)"
             echo "active=true" >> "$GITHUB_OUTPUT"
+            echo "PHONE_EXIT_NODE=$NODE" >> "$GITHUB_ENV"
             echo "📱 Downloads routed through the phone's mobile IP." >> "$GITHUB_STEP_SUMMARY"
+            # Park the route: the clipper switches it on only while yt-dlp downloads,
+            # so model downloads, APIs and the YouTube upload use GitHub's fast network.
+            sudo tailscale set --exit-node= || true
           else
             echo "::warning title=Phone route failed::Exit node $NODE did not pass traffic. Using cookies + PO token fallback."
             sudo tailscale set --exit-node= || true
