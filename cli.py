@@ -377,6 +377,13 @@ def cmd_render_cloud_job(args):
             clip_duration = new_len
             trimmed = True
 
+    # 1c. Streamer facecam / picture-in-picture overlay -> not a clean cutscene.
+    ov = clip_quality.overlay_box(actual_raw)
+    if ov:
+        print(f"🧑‍💻 Overlay check: {ov}")
+        if ov.get("found") and os.environ.get("REJECT_FACECAM", "true").lower() != "false":
+            raise RuntimeError(f"source has a streamer facecam/overlay box ({ov['corner']}); not a clean cutscene")
+
     # 2. Extract transcript and generate ASS subtitles with AniDoc top question
     top_question = getattr(args, "top_question", None)
     game_name = getattr(args, "game", "Epic Game Cutscene")
@@ -414,7 +421,7 @@ def cmd_render_cloud_job(args):
 
     min_words = int(os.environ.get("MIN_DIALOGUE_WORDS", "20") or 0)
     is_action = (
-        clip_class == "action" and not trimmed and span.get("dead_share", 1) == 0
+        clip_class == "action" and not trimmed and span.get("dead_share", 1) <= 0.1
         and clip_stats.get("cuts_per_min", 99) <= 40
     )
     if is_action and len(words_to_burn) < min_words:
@@ -508,6 +515,14 @@ def _select_verified_cutscene(candidate, fetcher, analyzer, crawler, cookies_pat
 
     if duration and duration > 28800:
         print(f"⏭️ Rejecting '{candidate['title']}' ({vid_id}): duration {duration}s > 8 hours (oversized movie).", flush=True)
+        return None
+
+    t_low = (candidate.get("title") or "").lower()
+    if "no commentary" not in t_low and any(k in t_low for k in (
+        "reaction", "reacts", "let's play", "lets play", "first time playing", "blind playthrough",
+        "commentary", "livestream", "live stream", "funny moments compilation", "rage",
+    )):
+        print(f"⏭️ Rejecting '{candidate['title']}' ({vid_id}): commentary/reaction upload, not a clean cutscene source.")
         return None
 
     if age_limit >= 18:

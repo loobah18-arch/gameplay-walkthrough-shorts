@@ -117,3 +117,50 @@ def live_span(path: str, crop: Optional[str] = None, window_s: float = 5.0) -> D
         "stats": st,
         "class": classify(st),
     }
+
+
+def overlay_box(path: str, crop: Optional[str] = None) -> Dict:
+    """
+    Finds a persistent picture-in-picture overlay (streamer facecam, big logo/watermark box):
+    edges that stay put across many different shots. Returns {} if the clip has too few
+    shot changes to judge, else {'found': bool, 'corner': name, 'score': share}.
+    """
+    W, H, fps = 96, 54, 2
+    vf = f"fps={fps},scale={W}:{H},format=gray"
+    if crop:
+        vf = f"{crop},{vf}"
+    try:
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-vf", vf, "-f", "rawvideo", "-"],
+                             capture_output=True, timeout=120).stdout
+    except Exception:
+        return {}
+    size = W * H
+    frames = [raw[i:i + size] for i in range(0, len(raw) - size + 1, size)]
+    if len(frames) < 20:
+        return {}
+    # The picture must actually change for "persistent" to mean anything.
+    changes = sum(1 for a, b in zip(frames, frames[1:]) if sum(abs(x - y) for x, y in zip(a, b)) / size > 12)
+    if changes < 6:
+        return {}
+    counts = [0] * size
+    for f in frames:
+        for y in range(1, H - 1):
+            row = y * W
+            for x in range(1, W - 1):
+                i = row + x
+                if abs(f[i + 1] - f[i - 1]) + abs(f[i + W] - f[i - W]) > 40:
+                    counts[i] += 1
+    need = 0.8 * len(frames)
+    persist = [c >= need for c in counts]
+    best = ("", 0.0)
+    qw, qh = W // 3, H // 3
+    corners = {"top-left": (0, 0), "top-right": (W - qw, 0), "bottom-left": (0, H - qh), "bottom-right": (W - qw, H - qh),
+               "mid-right": (W - qw, qh), "mid-left": (0, qh)}
+    for name, (x0, y0) in corners.items():
+        n = sum(persist[y * W + x] for y in range(y0, y0 + qh) for x in range(x0, x0 + qw))
+        share = n / float(qw * qh)
+        if share > best[1]:
+            best = (name, share)
+    centre = sum(persist[y * W + x] for y in range(qh, 2 * qh) for x in range(qw, 2 * qw)) / float(qw * qh)
+    return {"found": best[1] >= 0.06 and best[1] > 3 * centre, "corner": best[0],
+            "score": round(best[1], 3), "centre": round(centre, 3), "changes": changes}
