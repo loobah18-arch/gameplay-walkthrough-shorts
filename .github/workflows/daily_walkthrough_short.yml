@@ -166,6 +166,7 @@ jobs:
           CODE=$(echo "$RESP" | tail -1); BODY=$(echo "$RESP" | sed '$d')
           echo "OAuth token exchange: HTTP $CODE"
           if [ "$CODE" != "200" ]; then echo "::warning title=Tailscale OAuth failed::token exchange HTTP $CODE: $(echo "$BODY" | head -c 200)"; exit 1; fi
+          echo "Granted scopes: $(echo "$BODY" | jq -r '.scope // "?"')"
           TOKEN=$(echo "$BODY" | jq -r .access_token)
           echo "::add-mask::$TOKEN"
           REQ=$(jq -nc --arg t "$TS_TAG" '{capabilities:{devices:{create:{reusable:false,ephemeral:true,preauthorized:true,tags:[$t]}}},expirySeconds:3600,description:"gh-shorts"}')
@@ -269,6 +270,7 @@ jobs:
           JOB_DEADLINE_MINUTES: ${{ vars.JOB_DEADLINE_MINUTES || '32' }}
           MIN_SOURCE_HEIGHT: ${{ vars.MIN_SOURCE_HEIGHT || '360' }}
           HD_SOURCE_HEIGHT: ${{ vars.HD_SOURCE_HEIGHT || '720' }}
+          OUTPUT_HEIGHT: ${{ vars.OUTPUT_HEIGHT || '2560' }}
           OUTRO_GUARD_SECONDS: ${{ vars.OUTRO_GUARD_SECONDS || '90' }}
           MIN_DIALOGUE_WORDS: ${{ vars.MIN_DIALOGUE_WORDS || '20' }}
         run: |

@@ -356,6 +356,31 @@ class VideoRenderer:
             )
         raise RuntimeError(f"All section download tiers failed for {video_url} [{start_time}s-{end_time}s]")
 
+    _source_height: int = 0
+
+    @staticmethod
+    def output_size(base_w: int, base_h: int) -> tuple:
+        """Final render size for the letterbox Short (OUTPUT_HEIGHT env, default 2560)."""
+        try:
+            out_h = int(os.environ.get("OUTPUT_HEIGHT", "2560") or base_h)
+        except ValueError:
+            out_h = base_h
+        out_h = max(base_h, out_h)
+        out_w = int(round(base_w * out_h / base_h / 2.0)) * 2
+        return out_w, out_h
+
+    @staticmethod
+    def probe_height(path: str) -> int:
+        try:
+            out = subprocess.run(
+                ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                 "stream=height", "-of", "csv=p=0", path],
+                capture_output=True, text=True, timeout=30,
+            ).stdout.strip()
+            return int(out.splitlines()[0]) if out else 0
+        except Exception:
+            return 0
+
     @classmethod
     def build_ffmpeg_filtergraph(
         cls,
@@ -374,15 +399,26 @@ class VideoRenderer:
         target_h = preset["height"]
 
         if aspect_ratio == "vertical_letterbox":
-            # 16:9 widescreen cutscene centered on 1080x1920 with pure black bars on top and bottom
-            # (Matches reference style xoJydV-xKVw: text on top black bar, zero overlap with video)
-            filters = [
-                f"scale={target_w}:-2:force_original_aspect_ratio=decrease",
+            # 16:9 widescreen cutscene centered with pure black bars on top and bottom
+            # (Matches reference style xoJydV-xKVw: text on top black bar, zero overlap with video).
+            # Rendered at 1440x2560 by default: YouTube gives >=1440p uploads its high-bitrate
+            # VP9/AV1 encode, so Shorts stay sharper after YouTube re-compresses them.
+            # The ASS PlayRes stays 1080x1920; libass scales the text to the frame.
+            out_w, out_h = cls.output_size(target_w, target_h)
+            src_h = getattr(cls, "_source_height", 0) or 0
+            filters = []
+            if apply_enhancements and 0 < src_h < 600:
+                # Low-res (360p/480p) source: clean macro-blocking before enlarging it 3-4x.
+                filters.append("hqdn3d=1.5:1.2:4:4")
+            filters += [
+                f"scale={out_w}:-2:flags=lanczos:force_original_aspect_ratio=decrease",
                 "setsar=1",
             ]
             if apply_enhancements:
                 filters.append(VIDEO_FILTER_ENHANCE)
-            filters.append(f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:black")
+                if 0 < src_h < 600:
+                    filters.append("cas=0.45")
+            filters.append(f"pad={out_w}:{out_h}:(ow-iw)/2:(oh-ih)/2:black")
             if ass_subtitle_path and os.path.isfile(ass_subtitle_path):
                 escaped_sub = cls._escape_ffmpeg_ass_path(ass_subtitle_path)
                 filters.append(f"ass={escaped_sub}")
@@ -510,8 +546,9 @@ class VideoRenderer:
 
         cmd.extend([
             "-c:v", "libx264",
-            "-preset", "veryfast",
-            "-crf", "18",
+            "-preset", os.environ.get("RENDER_PRESET", "medium"),
+            "-crf", os.environ.get("RENDER_CRF", "17"),
+            "-profile:v", "high",
             "-c:a", "aac",
             "-b:a", "192k",
             "-pix_fmt", "yuv420p",
@@ -535,6 +572,9 @@ class VideoRenderer:
             bgm_path = DEFAULT_BGM_PATH
 
         final_output = os.path.join(self.output_dir, output_filename)
+        VideoRenderer._source_height = self.probe_height(raw_video_path)
+        print(f"🖼️ Source height {VideoRenderer._source_height}p → rendering "
+              f"{'x'.join(map(str, self.output_size(1080, 1920)))}")
         cmd = self.build_ffmpeg_render_cmd(
             raw_input=raw_video_path,
             output_file=final_output,
