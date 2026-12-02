@@ -14,6 +14,44 @@ class ActualPayoffDetector:
     """Detects audio-visual and narrative action payoffs in gameplay walkthroughs."""
 
     @staticmethod
+    def heatmap_window(
+        heatmap,
+        range_start: float,
+        range_end: float,
+        target_duration: float = 55.0,
+        min_peak: float = 0.35,
+    ):
+        """
+        Uses YouTube's "Most replayed" heatmap to place the clip on the moment viewers
+        rewatch most inside [range_start, range_end]. Returns None when the heatmap is
+        missing or flat there, so callers fall back to chapter-based placement.
+        The window starts ~35% before the peak so the setup plays before the payoff.
+        """
+        if not heatmap:
+            return None
+        pts = [
+            h for h in heatmap
+            if isinstance(h, dict) and h.get("end_time", 0) > range_start and h.get("start_time", 0) < range_end
+        ]
+        if not pts:
+            return None
+        best = max(pts, key=lambda h: h.get("value", 0) or 0)
+        if (best.get("value") or 0) < min_peak:
+            return None
+        peak = (float(best["start_time"]) + float(best["end_time"])) / 2.0
+        span = min(target_duration, max(0.0, range_end - range_start))
+        start = peak - 0.35 * span
+        start = max(range_start, min(start, range_end - span))
+        return {
+            "start": round(start, 2),
+            "end": round(start + span, 2),
+            "duration": round(span, 2),
+            "payoff_timestamp": round(peak, 2),
+            "arc_phase": "most_replayed_peak",
+            "heat": round(float(best.get("value") or 0), 3),
+        }
+
+    @staticmethod
     def calculate_chapter_payoff_window(
         chapter_start: float,
         chapter_end: float,

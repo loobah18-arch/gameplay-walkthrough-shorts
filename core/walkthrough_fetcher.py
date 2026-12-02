@@ -182,6 +182,7 @@ class WalkthroughFetcher:
             "has_60fps": has_60fps,
             "age_limit": data.get("age_limit") or 0,
             "chapters": chapters,
+            "heatmap": data.get("heatmap") or [],
             "url": f"https://www.youtube.com/watch?v={data.get('id')}",
         }
 

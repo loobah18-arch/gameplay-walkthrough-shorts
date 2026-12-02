@@ -7,6 +7,7 @@ import json
 import os
 import random
 import re
+import unicodedata
 from pathlib import Path
 from typing import Dict, List, Optional, Any
 
@@ -105,6 +106,7 @@ class QuestionManager:
         game_name: str,
         cutscene_title: str = "",
         characters: Optional[List[str]] = None,
+        record: bool = True,
     ) -> str:
         """
         Picks or synthesizes a fresh, non-repeating AniDoc-style top engaging question:
@@ -119,12 +121,16 @@ class QuestionManager:
 
         if unseen:
             chosen = random.choice(unseen)
-            self.record_question(chosen)
+            if record:
+                self.record_question(chosen)
             return chosen
 
         # 2. Synthesize dynamically from cutscene title & characters
         clean_title = re.sub(r"(?i)\b(4k|60fps|cutscene|all endings|full movie|part \d+)\b", "", cutscene_title)
-        clean_title = re.sub(r"[^A-Za-z0-9 ]+", " ", clean_title).strip()
+        # Transliterate accents (Jötunheim -> Jotunheim) and keep apostrophes (Hank's)
+        clean_title = unicodedata.normalize("NFKD", clean_title).encode("ascii", "ignore").decode("ascii")
+        clean_title = re.sub(r"[^A-Za-z0-9' ]+", " ", clean_title)
+        clean_title = re.sub(r"\s+", " ", clean_title).strip()
         premise = clean_title.upper() if len(clean_title) >= 10 else f"{game_name.upper()} STORY CLIMAX"
 
         lead_char = characters[0] if (characters and len(characters) > 0) else "HE"
@@ -139,10 +145,12 @@ class QuestionManager:
         for debate in debate_options:
             q = f"{premise} | {debate}"
             if q not in history:
-                self.record_question(q)
+                if record:
+                    self.record_question(q)
                 return q
 
         # Fallback if every combination was used
         fallback = f"{game_name.upper()} CUTSCENE CLIMAX | WAS THIS THE PEAK DECISION?"
-        self.record_question(fallback)
+        if record:
+            self.record_question(fallback)
         return fallback

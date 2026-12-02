@@ -20,6 +20,14 @@ from config.settings import (
 )
 
 
+class YouTubeBlockedError(RuntimeError):
+    """YouTube answered every download attempt with a bot check / 403 (runner IP or cookies refused)."""
+
+
+class LowResolutionSourceError(RuntimeError):
+    """Only a source below MIN_SOURCE_HEIGHT could be downloaded."""
+
+
 class VideoRenderer:
     """Orchestrates cloud-side FFmpeg rendering and yt-dlp section downloads."""
 
@@ -151,6 +159,29 @@ class VideoRenderer:
                 return cand
         return None
 
+    # Messages yt-dlp prints when YouTube refuses the runner's IP or the cookies.
+    BLOCK_PATTERNS = (
+        "sign in to confirm you",
+        "only images are available for download",
+        "http error 403",
+        "http error 429",
+        "failed to extract any player response",
+        "this content isn't available, try again later",
+    )
+
+    @staticmethod
+    def probe_video_height(path: str) -> int:
+        """Returns the height of the first video stream (0 when unknown)."""
+        try:
+            res = subprocess.run(
+                ["ffprobe", "-v", "error", "-select_streams", "v:0",
+                 "-show_entries", "stream=height", "-of", "csv=p=0", path],
+                capture_output=True, text=True, timeout=30,
+            )
+            return int((res.stdout or "0").strip().splitlines()[0] or 0)
+        except Exception:
+            return 0
+
     @classmethod
     def download_video_section(
         cls,
@@ -164,141 +195,165 @@ class VideoRenderer:
         visitor_data: Optional[str] = None,
     ) -> str:
         """
-        Multi-tier cascading downloader:
-        Tier 1: Apple VisionOS client (NO cookies — pristine 1080p DASH stream, bypasses SABR web blocks).
-        Tier 2: Android / Android VR client (NO cookies — fast fallback).
-        Tier 3: Authenticated download with cookies + PO Token across web_safari, mweb, web.
-        Tier 4: iOS / TV client without cookies.
-        Tier 5: Full-file progressive native download + frame-accurate ffmpeg cut (with cleanup).
+        Multi-tier cascading downloader that prefers HD sources.
+
+        Tier 1: residential proxy (YOUTUBE_PROXY) when configured.
+        Tier 2: cookies + PO token across tv, web_safari, mweb, web (HD adaptive/HLS formats).
+        Tier 3: cookie-less mobile clients (visionos, ios, android_vr).
+        Tier 4: progressive 720p/360p formats.
+        Tier 5: direct ffmpeg stream seek.
+
+        A result below HD_SOURCE_HEIGHT (default 720) is kept only as a fallback while
+        the later tiers try for HD; it is used at the end when its height is at least
+        MIN_SOURCE_HEIGHT (default 360). When every attempt hit a YouTube bot wall,
+        YouTubeBlockedError is raised so the caller can stop instead of looping.
         """
         if end_time <= start_time:
             raise ValueError(f"end_time ({end_time}) must be greater than start_time ({start_time})")
 
+        hd_height = int(os.environ.get("HD_SOURCE_HEIGHT", "720") or 720)
+        min_height = int(os.environ.get("MIN_SOURCE_HEIGHT", "360") or 360)
+        stats = {"attempts": 0, "blocked": 0}
+        fallback: Dict[str, Any] = {"path": None, "height": 0}
+
         def run_ytdlp(cmd: List[str]) -> bool:
             print(f"▶️ Executing: {cls._redact_cmd_for_log(cmd)}")
-            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            if res.stdout:
-                print(res.stdout)
-            return res.returncode == 0 and cls.check_file_exists(output_filepath)
+            try:
+                res = subprocess.run(
+                    cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                    timeout=int(os.environ.get("YTDLP_ATTEMPT_TIMEOUT", "300")),
+                )
+                out, code = res.stdout or "", res.returncode
+            except subprocess.TimeoutExpired as exc:
+                out, code = (exc.stdout or "") if isinstance(exc.stdout, str) else "", 1
+                print("⏱️ yt-dlp attempt timed out.")
+            if out:
+                print(out)
+            stats["attempts"] += 1
+            ok = code == 0 and cls.check_file_exists(output_filepath)
+            if not ok and any(pat in out.lower() for pat in cls.BLOCK_PATTERNS):
+                stats["blocked"] += 1
+            return ok
+
+        def accept(label: str) -> Optional[str]:
+            found = cls.find_existing_media_file(output_filepath)
+            if not found:
+                return None
+            height = cls.probe_video_height(found)
+            if height >= hd_height or height == 0:
+                print(f"✅ [{label}] Downloaded {height or '?'}p source: {found}")
+                return found
+            print(f"⚠️ [{label}] Only {height}p available; keeping as fallback and trying for HD...")
+            if height > fallback["height"]:
+                root, ext = os.path.splitext(found)
+                keep = f"{root}.lowres{ext}"
+                os.replace(found, keep)
+                if fallback["path"] and os.path.isfile(fallback["path"]):
+                    os.remove(fallback["path"])
+                fallback.update(path=keep, height=height)
+            else:
+                os.remove(found)
+            return None
+
+        has_cookies = bool(cookies_path and os.path.isfile(cookies_path))
 
         # Tier 1: Residential Proxy Routing (if configured)
         p = proxy or os.environ.get("YOUTUBE_PROXY")
         if p:
             print("🌐 [Tier 1] Attempting download via YOUTUBE_PROXY (residential IP)...")
-            cmd1 = cls.build_ytdlp_download_cmd(
-                video_url=video_url,
-                start_time=start_time,
-                end_time=end_time,
-                output_filepath=output_filepath,
-                cookies_path=cookies_path,
-                proxy=p,
-                client_override="web,mweb",
-                use_cookies=True,
-                po_token=po_token,
-                visitor_data=visitor_data,
-                format_spec="bestvideo[height<=1080]+bestaudio/best[height<=1080]/18/b",
-                use_download_sections=True,
-            )
-            if run_ytdlp(cmd1):
-                found = cls.find_existing_media_file(output_filepath)
-                if found:
-                    print(f"✅ [Tier 1] Successfully downloaded clip via Proxy: {found}")
-                    return found
+            for client in ["tv,web_safari,mweb", "web,mweb"]:
+                cmd1 = cls.build_ytdlp_download_cmd(
+                    video_url=video_url, start_time=start_time, end_time=end_time,
+                    output_filepath=output_filepath, cookies_path=cookies_path, proxy=p,
+                    client_override=client, use_cookies=has_cookies,
+                    po_token=po_token, visitor_data=visitor_data,
+                    format_spec="bestvideo[height<=1080]+bestaudio/best[height<=1080]/18/b",
+                    use_download_sections=True,
+                )
+                if run_ytdlp(cmd1) and (got := accept("Tier 1")):
+                    return got
 
-        # Tier 2: PO Token + bgutil Docker service (web,mweb)
-        # Uses local bgutil container on :4416 if healthy to generate fresh gvs PO tokens
-        print("🎟️ [Tier 2] Trying PO Token with bgutil service (web,mweb)...")
-        cookie_options = [True, False] if (cookies_path and os.path.isfile(cookies_path)) else [False]
+        # Tier 2: cookies + PO token (bgutil) across HD-capable clients
+        print("🎟️ [Tier 2] Trying HD clients (tv, web_safari, mweb, web) with cookies + PO token...")
+        cookie_options = [True, False] if has_cookies else [False]
         for use_c in cookie_options:
-            c_path = cookies_path if use_c else None
+            client = "tv,web_safari,mweb,web" if use_c else "web_safari,mweb,web"
             cmd2 = cls.build_ytdlp_download_cmd(
-                video_url=video_url,
-                start_time=start_time,
-                end_time=end_time,
-                output_filepath=output_filepath,
-                cookies_path=c_path,
-                proxy=proxy,
-                client_override="web,mweb",
-                use_cookies=use_c,
-                po_token=po_token,
-                visitor_data=visitor_data,
+                video_url=video_url, start_time=start_time, end_time=end_time,
+                output_filepath=output_filepath, cookies_path=cookies_path if use_c else None,
+                proxy=proxy, client_override=client, use_cookies=use_c,
+                po_token=po_token, visitor_data=visitor_data,
                 format_spec="bestvideo[height<=1080]+bestaudio/best[height<=1080]/18/b",
                 use_download_sections=True,
             )
-            if run_ytdlp(cmd2):
-                found = cls.find_existing_media_file(output_filepath)
-                if found:
-                    print(f"✅ [Tier 2] PO Token section download succeeded (cookies={use_c}): {found}")
-                    return found
+            if run_ytdlp(cmd2) and (got := accept(f"Tier 2 cookies={use_c}")):
+                return got
 
-        # Tier 3: Apple VisionOS / iOS HLS client (NO cookies)
-        print("🍎 [Tier 3] Trying Apple VisionOS / iOS HLS client (no cookies)...")
+        # Tier 3: Apple VisionOS / iOS / Android VR (no cookies)
+        print("🍎 [Tier 3] Trying Apple VisionOS / iOS / Android VR clients (no cookies)...")
         for client in ["visionos", "ios", "android_vr"]:
             cmd3 = cls.build_ytdlp_download_cmd(
-                video_url=video_url,
-                start_time=start_time,
-                end_time=end_time,
-                output_filepath=output_filepath,
-                cookies_path=None,
-                proxy=proxy,
-                client_override=client,
-                use_cookies=False,
+                video_url=video_url, start_time=start_time, end_time=end_time,
+                output_filepath=output_filepath, cookies_path=None, proxy=proxy,
+                client_override=client, use_cookies=False,
                 format_spec="bestvideo[height<=1080]+bestaudio/best[height<=1080]/18/b",
                 use_download_sections=True,
             )
-            if run_ytdlp(cmd3):
-                found = cls.find_existing_media_file(output_filepath)
-                if found:
-                    print(f"✅ [Tier 3] Apple/Mobile client section download succeeded ({client}): {found}")
-                    return found
+            if run_ytdlp(cmd3) and (got := accept(f"Tier 3 {client}")):
+                return got
 
-        # Tier 4: Progressive 720p/360p formats with --download-sections
-        print("🛡️ [Tier 4] Fallback: Progressive 720p/360p download with --download-sections...")
-        cmd4 = cls.build_ytdlp_download_cmd(
-            video_url=video_url,
-            start_time=start_time,
-            end_time=end_time,
-            output_filepath=output_filepath,
-            cookies_path=cookies_path if (cookies_path and os.path.isfile(cookies_path)) else None,
-            proxy=proxy,
-            client_override="android,web,mweb",
-            use_cookies=bool(cookies_path and os.path.isfile(cookies_path)),
-            format_spec="22/18/best[height<=720]/b",
-            use_download_sections=True,
-        )
-        if run_ytdlp(cmd4):
-            found = cls.find_existing_media_file(output_filepath)
-            if found:
-                print(f"✅ [Tier 4] Progressive section download succeeded: {found}")
-                return found
+        # Only bot walls so far: skip the low-res tiers, they hit the same wall.
+        if stats["attempts"] and stats["blocked"] == stats["attempts"] and not fallback["path"]:
+            raise YouTubeBlockedError(
+                f"YouTube refused every download attempt for {video_url} "
+                f"({stats['blocked']}/{stats['attempts']} bot-check/403 responses)."
+            )
 
-        # Tier 5: Direct FFmpeg stream seek
-        print("⚡ [Tier 5] Fallback: Direct FFmpeg stream seek...")
-        cmd5 = [
-            "yt-dlp",
-            "-4",
-            "--js-runtimes", "node",
-            "--no-playlist",
-            "--socket-timeout", "45",
-            "--downloader", "ffmpeg",
-            "--downloader-args", f"ffmpeg_i:-ss {cls._format_hms(start_time)} -to {cls._format_hms(end_time)}",
-            "--format", "18/best[height<=720]/b",
-            "-o", output_filepath,
-        ]
-        if cookies_path and os.path.isfile(cookies_path):
-            cmd5.extend(["--cookies", cookies_path])
-        else:
-            cmd5.append("--no-cookies")
-        p5 = proxy or os.environ.get("YOUTUBE_PROXY")
-        if p5:
-            cmd5.extend(["--proxy", p5])
-        cmd5.append(video_url)
-        if run_ytdlp(cmd5):
-            found = cls.find_existing_media_file(output_filepath)
-            if found:
-                print(f"✅ [Tier 5] Direct FFmpeg stream seek succeeded: {found}")
-                return found
+        if not fallback["path"]:
+            # Tier 4: Progressive 720p/360p formats with --download-sections
+            print("🛡️ [Tier 4] Fallback: Progressive 720p/360p download with --download-sections...")
+            cmd4 = cls.build_ytdlp_download_cmd(
+                video_url=video_url, start_time=start_time, end_time=end_time,
+                output_filepath=output_filepath,
+                cookies_path=cookies_path if has_cookies else None, proxy=proxy,
+                client_override="android,web,mweb", use_cookies=has_cookies,
+                format_spec="22/18/best[height<=720]/b", use_download_sections=True,
+            )
+            if run_ytdlp(cmd4) and (got := accept("Tier 4")):
+                return got
 
+        if not fallback["path"]:
+            # Tier 5: Direct FFmpeg stream seek
+            print("⚡ [Tier 5] Fallback: Direct FFmpeg stream seek...")
+            cmd5 = [
+                "yt-dlp", "-4", "--js-runtimes", "node", "--no-playlist", "--socket-timeout", "45",
+                "--downloader", "ffmpeg",
+                "--downloader-args", f"ffmpeg_i:-ss {cls._format_hms(start_time)} -to {cls._format_hms(end_time)}",
+                "--format", "18/best[height<=720]/b", "-o", output_filepath,
+            ]
+            cmd5.extend(["--cookies", cookies_path] if has_cookies else ["--no-cookies"])
+            p5 = proxy or os.environ.get("YOUTUBE_PROXY")
+            if p5:
+                cmd5.extend(["--proxy", p5])
+            cmd5.append(video_url)
+            if run_ytdlp(cmd5) and (got := accept("Tier 5")):
+                return got
+
+        if fallback["path"] and fallback["height"] >= min_height:
+            root, ext = os.path.splitext(output_filepath)
+            final = f"{root}{os.path.splitext(fallback['path'])[1] or ext or '.mp4'}"
+            os.replace(fallback["path"], final)
+            print(f"⚠️ Using {fallback['height']}p fallback (no HD source reachable): {final}")
+            return final
+        if fallback["path"]:
+            raise LowResolutionSourceError(
+                f"Best source for {video_url} was {fallback['height']}p, below MIN_SOURCE_HEIGHT={min_height}."
+            )
+        if stats["attempts"] and stats["blocked"] == stats["attempts"]:
+            raise YouTubeBlockedError(
+                f"YouTube refused every download attempt for {video_url} "
+                f"({stats['blocked']}/{stats['attempts']} bot-check/403 responses)."
+            )
         raise RuntimeError(f"All section download tiers failed for {video_url} [{start_time}s-{end_time}s]")
 
     @classmethod

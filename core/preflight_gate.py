@@ -166,6 +166,33 @@ def decide(
     }
 
 
+BLOCK_STATE = Path(__file__).resolve().parent.parent / "download_block_state.json"
+
+
+def _recent_download_block(now: Optional[datetime] = None) -> Optional[str]:
+    """
+    After a run where YouTube refused every download, wait BLOCK_BACKOFF_HOURS
+    (default 2) before the scheduled job tries again, so a blocked runner/cookie
+    is not hammered every half hour. Manual dispatches ignore this.
+    """
+    if not BLOCK_STATE.exists():
+        return None
+    try:
+        data = json.loads(BLOCK_STATE.read_text(encoding="utf-8"))
+        blocked_at = _parse_timestamp(str(data.get("blocked_at", "")))
+    except Exception:
+        return None
+    hours = float(os.environ.get("BLOCK_BACKOFF_HOURS", "2") or 2)
+    now = now or datetime.now(timezone.utc)
+    retry_at = blocked_at + timedelta(hours=hours)
+    if now < retry_at:
+        return (
+            f"YouTube blocked downloads at {blocked_at:%Y-%m-%d %H:%M} UTC; backing off until "
+            f"{retry_at:%H:%M} UTC. Refresh YOUTUBE_COOKIES or run the workflow manually to retry now."
+        )
+    return None
+
+
 def main() -> int:
     bypass = (
         os.environ.get("PREFLIGHT_BYPASS", "").strip().lower() in {"1", "true", "yes"}
@@ -201,6 +228,11 @@ def main() -> int:
                 "next_cron": "0 * * * *",
                 "reason": f"fail-open: unexpected gate error ({exc})",
             }
+
+    if result.get("proceed") and not bypass:
+        blocked = _recent_download_block()
+        if blocked:
+            result = {**result, "proceed": False, "reason": blocked}
 
     icon = "✅ PROCEED" if result["proceed"] else "🛑 SKIP"
     print(f"{icon} | elapsed={result['elapsed_hours']}h | last_upload={result['last_video_id']}")

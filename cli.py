@@ -6,10 +6,13 @@ and orchestrating cloud renders on GitHub Actions.
 """
 import argparse
 import hashlib
+import json
 import math
 import os
 import re
 import sys
+import time
+from datetime import datetime, timezone
 from typing import Optional
 
 from config.settings import ASPECT_RATIOS, DEFAULT_ASPECT_RATIO, OUTPUT_DIR, TEMP_DIR
@@ -19,7 +22,7 @@ from core.cutscene_analyzer import CutsceneAnalyzer
 from core.payoff_detector import ActualPayoffDetector
 from core.question_manager import QuestionManager
 from core.subtitle_builder import SubtitleBuilder
-from core.video_renderer import VideoRenderer
+from core.video_renderer import VideoRenderer, YouTubeBlockedError
 from core.walkthrough_crawler import WalkthroughCrawler
 from core.walkthrough_fetcher import WalkthroughFetcher
 from core.youtube_uploader import YouTubeUploader
@@ -372,6 +375,15 @@ def cmd_render_cloud_job(args):
             except Exception as e:
                 print(f"⚠️ Subtitle generation error ({e}); rendering without burned dialogue.")
 
+    # A real story cutscene has dialogue. Almost no words means we grabbed an outro,
+    # a credits roll, a menu or silent traversal: reject it so the next candidate is tried.
+    min_words = int(os.environ.get("MIN_DIALOGUE_WORDS", "20") or 0)
+    if args.enable_subtitles and min_words and len(words_to_burn) < min_words:
+        raise RuntimeError(
+            f"clip has only {len(words_to_burn)} spoken words (< MIN_DIALOGUE_WORDS={min_words}); "
+            "likely an outro, credits or gameplay, not a cutscene"
+        )
+
     if words_to_burn or top_question:
         SubtitleBuilder.generate_anidoc_ass(
             words=words_to_burn,
@@ -460,6 +472,20 @@ def _select_verified_cutscene(candidate, fetcher, analyzer, crawler, cookies_pat
     if age_limit >= 18:
         print(f"⏭️ Rejecting '{candidate['title']}' ({vid_id}): age-restricted (age_limit={age_limit}).")
         return None
+    # Long uploads end with the channel's outro / end screen and often open with an
+    # intro card: never let a clip touch the first INTRO_GUARD or last OUTRO_GUARD seconds.
+    intro_guard = float(os.environ.get("INTRO_GUARD_SECONDS", "30") or 30)
+    outro_guard = float(os.environ.get("OUTRO_GUARD_SECONDS", "90") or 90)
+    usable_end = (duration - outro_guard) if duration else None
+    guarded = []
+    for chap in chapters:
+        c = dict(chap)
+        c["start_time"] = max(float(c.get("start_time") or 0), intro_guard)
+        if usable_end is not None:
+            c["end_time"] = min(float(c.get("end_time") or 0), usable_end)
+        guarded.append(c)
+    chapters = guarded
+
     eligible_chapters = []
     for chap in chapters:
         c_title = chap.get("title", "")
@@ -470,17 +496,41 @@ def _select_verified_cutscene(candidate, fetcher, analyzer, crawler, cookies_pat
         if dur >= 25 and not crawler.is_previously_clipped(vid_id, c_title):
             eligible_chapters.append((chap, affinity))
 
+    heatmap = info.get("heatmap") or []
+
     if eligible_chapters:
-        eligible_chapters.sort(key=lambda x: x[1], reverse=True)
-        best_chap, _ = eligible_chapters[0]
-        window = ActualPayoffDetector.calculate_chapter_payoff_window(
-            chapter_start=best_chap["start_time"],
-            chapter_end=best_chap["end_time"],
-            target_duration=55.0,
-        )
+        # Prefer the chapter holding the most-replayed moment; keyword affinity breaks ties.
+        best = None
+        for chap, affinity in eligible_chapters:
+            hw = ActualPayoffDetector.heatmap_window(
+                heatmap, chap["start_time"], chap["end_time"], target_duration=55.0
+            )
+            score = affinity + (40.0 * hw["heat"] if hw else 0.0)
+            if best is None or score > best[0]:
+                best = (score, chap, hw)
+        _, best_chap, window = best
+        if window:
+            print(f"🔥 Using YouTube 'Most replayed' peak at {window['payoff_timestamp']}s (heat={window['heat']}).")
+        else:
+            window = ActualPayoffDetector.calculate_chapter_payoff_window(
+                chapter_start=best_chap["start_time"],
+                chapter_end=best_chap["end_time"],
+                target_duration=55.0,
+            )
         scene_title = best_chap.get("title", candidate["title"])
         print(f"🎬 Selected Cutscene Chapter: '{scene_title}' ({window['start']}s -> {window['end']}s)")
         return {"start": window["start"], "end": window["end"], "scene_title": scene_title}
+
+    if heatmap and duration and not chapters:
+        # No chapters: use the video's most-replayed moment, away from intro and credits.
+        hw = ActualPayoffDetector.heatmap_window(
+            heatmap, 60.0, max(60.0, duration - 120.0), target_duration=55.0, min_peak=0.5
+        )
+        if hw and hw["duration"] >= 25:
+            scene_title = candidate["title"]
+            if not crawler.is_previously_clipped(vid_id, scene_title):
+                print(f"🔥 Selected most-replayed moment: {hw['start']}s -> {hw['end']}s (heat={hw['heat']})")
+                return {"start": hw["start"], "end": hw["end"], "scene_title": scene_title}
 
     try:
         cues = fetcher.fetch_transcript(vid_url, video_id=vid_id, cookies_path=cookies_path, proxy=proxy)
@@ -499,6 +549,47 @@ def _select_verified_cutscene(candidate, fetcher, analyzer, crawler, cookies_pat
 
     print(f"⏭️ Rejecting '{candidate['title']}' ({vid_id}): no verified cutscene chapters or payoff dialogue found (cues={len(cues)}, segs={len(segments)}).", flush=True)
     return None
+
+
+BLOCK_STATE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "download_block_state.json")
+
+
+def _gh_error(msg: str) -> None:
+    """Prints a GitHub Actions error annotation and adds it to the run summary."""
+    print(f"::error title=Walkthrough Short not uploaded::{msg}", flush=True)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        try:
+            with open(summary, "a", encoding="utf-8") as f:
+                f.write(f"### ❌ No Short uploaded\n\n{msg}\n")
+        except Exception:
+            pass
+
+
+def _clear_block_state() -> None:
+    if os.path.isfile(BLOCK_STATE_PATH):
+        os.remove(BLOCK_STATE_PATH)
+
+
+def _abort_blocked(count: int, detail: str) -> None:
+    """Stops the job early when YouTube refuses the runner, instead of burning the timeout."""
+    state = {
+        "blocked_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "candidates_blocked": count,
+        "detail": detail[:300],
+    }
+    try:
+        with open(BLOCK_STATE_PATH, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=2)
+    except Exception:
+        pass
+    _gh_error(
+        "YouTube is refusing downloads from the GitHub runner (bot check / HTTP 403) on "
+        f"{count} candidates in a row. Refresh the YOUTUBE_COOKIES secret (export from a private "
+        "window, then close it) or add a residential YOUTUBE_PROXY secret. The hourly schedule "
+        "retries automatically after the back-off."
+    )
+    sys.exit(2)
 
 
 def cmd_daily_job(args):
@@ -526,6 +617,10 @@ def cmd_daily_job(args):
     qm = QuestionManager()
 
     rendered_successfully = False
+    blocked_in_a_row = 0
+    max_blocked = int(os.environ.get("MAX_BLOCKED_CANDIDATES", "2") or 2)
+    deadline_min = int(os.environ.get("JOB_DEADLINE_MINUTES", "32") or 32)
+    deadline = time.monotonic() + deadline_min * 60
 
     for g_key in target_game_keys:
         candidates = crawler.list_candidates(
@@ -538,6 +633,8 @@ def cmd_daily_job(args):
             continue
 
         for candidate in candidates:
+            if time.monotonic() > deadline:
+                break
             print(f"🎯 Inspecting Candidate: {candidate['title']} ({candidate['url']})")
             picked = _select_verified_cutscene(
                 candidate=candidate,
@@ -560,6 +657,7 @@ def cmd_daily_job(args):
                 game_key=candidate.get("game_key", g_key),
                 game_name=game_name,
                 cutscene_title=scene_title,
+                record=False,
             )
             print(f"💡 Top Engaging Question: \"{top_question}\"")
 
@@ -583,14 +681,27 @@ def cmd_daily_job(args):
             try:
                 cmd_render_cloud_job(render_args)
                 rendered_successfully = True
+                qm.record_question(top_question)
+                _clear_block_state()
                 break
+            except YouTubeBlockedError as e:
+                blocked_in_a_row += 1
+                print(f"🚫 YouTube blocked the download for '{candidate['title']}': {e}")
+                if blocked_in_a_row >= max_blocked:
+                    _abort_blocked(blocked_in_a_row, str(e))
             except Exception as e:
+                blocked_in_a_row = 0
                 print(f"⚠️ Render failed for '{candidate['title']}': {e}. Trying next candidate...")
 
-        if rendered_successfully:
+            if time.monotonic() > deadline:
+                break
+
+        if rendered_successfully or time.monotonic() > deadline:
             break
 
     if not rendered_successfully:
+        if time.monotonic() > deadline:
+            _gh_error(f"Stopped after the {deadline_min}-minute search budget without a renderable candidate.")
         print("❌ Could not successfully cut, render, and publish any candidate walkthrough. Aborting.")
         sys.exit(1)
 
