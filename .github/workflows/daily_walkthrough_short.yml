@@ -144,16 +144,46 @@ jobs:
       # runner joins the tailnet and routes its traffic through the phone (Tailscale
       # app → "Run as exit node"). If the phone is offline, the job falls back to the
       # cookies + PO token path exactly as before.
+      - name: 🔑 Mint short-lived Tailscale key
+        id: tskey
+        if: ${{ env.TS_ENABLED == 'true' }}
+        continue-on-error: true
+        env:
+          TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          TS_OAUTH_SECRET: ${{ secrets.TS_OAUTH_SECRET }}
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+          TS_TAG: ${{ vars.TS_TAG || 'tag:ci' }}
+        run: |
+          set -u
+          if [ -z "${TS_OAUTH_SECRET:-}" ]; then
+            echo "key=$TS_AUTHKEY" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          CID=$(printf '%s' "${TS_OAUTH_CLIENT_ID:-}" | tr -d '[:space:]')
+          SEC=$(printf '%s' "$TS_OAUTH_SECRET" | tr -d '[:space:]')
+          case "$SEC" in tskey-client-*) ;; *) echo "::warning title=Tailscale secret::TS_OAUTH_SECRET does not start with tskey-client- (starts with '${SEC:0:10}')";; esac
+          [ -z "$CID" ] && CID=$(printf '%s' "$SEC" | cut -d- -f3)
+          RESP=$(curl -s -w '\n%{http_code}' -d "client_id=$CID" -d "client_secret=$SEC" https://api.tailscale.com/api/v2/oauth/token)
+          CODE=$(echo "$RESP" | tail -1); BODY=$(echo "$RESP" | sed '$d')
+          echo "OAuth token exchange: HTTP $CODE"
+          if [ "$CODE" != "200" ]; then echo "::warning title=Tailscale OAuth failed::token exchange HTTP $CODE: $(echo "$BODY" | head -c 200)"; exit 1; fi
+          TOKEN=$(echo "$BODY" | jq -r .access_token)
+          echo "::add-mask::$TOKEN"
+          REQ=$(jq -nc --arg t "$TS_TAG" '{capabilities:{devices:{create:{reusable:false,ephemeral:true,preauthorized:true,tags:[$t]}}},expirySeconds:3600,description:"gh-shorts"}')
+          RESP=$(curl -s -w '\n%{http_code}' -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "$REQ" https://api.tailscale.com/api/v2/tailnet/-/keys)
+          CODE=$(echo "$RESP" | tail -1); BODY=$(echo "$RESP" | sed '$d')
+          echo "Create auth key ($TS_TAG): HTTP $CODE"
+          if [ "$CODE" != "200" ]; then echo "::warning title=Tailscale key failed::create key HTTP $CODE: $(echo "$BODY" | head -c 200). Needs Auth Keys Write scope and tag $TS_TAG owned by you."; exit 1; fi
+          KEY=$(echo "$BODY" | jq -r .key)
+          echo "::add-mask::$KEY"
+          echo "key=$KEY" >> "$GITHUB_OUTPUT"
+
       - name: 📱 Connect to phone via Tailscale
         id: ts
-        if: ${{ env.TS_ENABLED == 'true' }}
+        if: ${{ steps.tskey.outcome == 'success' && steps.tskey.outputs.key != '' }}
         continue-on-error: true
         uses: tailscale/github-action@v4
         with:
-          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
-          authkey: ${{ secrets.TS_AUTHKEY }}
-          tags: ${{ secrets.TS_OAUTH_CLIENT_ID != '' && 'tag:ci' || '' }}
+          authkey: ${{ steps.tskey.outputs.key }}
           hostname: gh-shorts-${{ github.run_id }}
           timeout: 1m
           retry: 2
