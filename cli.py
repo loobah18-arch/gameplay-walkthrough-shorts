@@ -423,6 +423,8 @@ def cmd_render_cloud_job(args):
     is_action = (
         clip_class == "action" and not trimmed and span.get("dead_share", 1) <= 0.1
         and clip_stats.get("cuts_per_min", 99) <= 40
+        # Fights and chases still have shouts and lines; 0-5 words is a silent montage or travel.
+        and len(words_to_burn) >= int(os.environ.get("ACTION_MIN_WORDS", "6") or 6)
     )
     if is_action and len(words_to_burn) < min_words:
         print(f"⚔️ Low dialogue ({len(words_to_burn)} words) but sustained action on screen: keeping it as a fight/chase scene.")
