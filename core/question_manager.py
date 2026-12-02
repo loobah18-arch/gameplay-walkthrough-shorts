@@ -126,7 +126,17 @@ class QuestionManager:
             return chosen
 
         # 2. Synthesize dynamically from cutscene title & characters
-        clean_title = re.sub(r"(?i)\b(4k|60fps|cutscene|all endings|full movie|part \d+)\b", "", cutscene_title)
+        clean_title = re.sub(
+            r"(?i)\b(4k|8k|60fps|1080p|1440p|2160p|hdr|ultra hd|uhd|hd|ps[345]( pro)?|pro|xbox series [xs]|pc|"
+            r"all cutscenes?|cutscenes?|full game movie|game movie|full movie|movie|all endings|all outcomes|"
+            r"walkthrough|gameplay|no commentary|part \d+|chapter \d+|v\d+|choice timeout)\b",
+            "",
+            cutscene_title,
+        )
+        clean_title = re.sub(r"[\(\[][^\)\]]*[\)\]]", " ", clean_title)
+        # A whole-video title is just the game's name, not a scene: don't use it as the hook.
+        if game_name and re.sub(r"[^a-z]", "", clean_title.lower()).startswith(re.sub(r"[^a-z]", "", game_name.lower())[:8]):
+            clean_title = ""
         # Transliterate accents (Jötunheim -> Jotunheim) and keep apostrophes (Hank's)
         clean_title = unicodedata.normalize("NFKD", clean_title).encode("ascii", "ignore").decode("ascii")
         clean_title = re.sub(r"[^A-Za-z0-9' ]+", " ", clean_title)
