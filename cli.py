@@ -387,10 +387,6 @@ def cmd_render_cloud_job(args):
     # 2. Extract transcript and generate ASS subtitles with AniDoc top question
     top_question = getattr(args, "top_question", None)
     game_name = getattr(args, "game", "Epic Game Cutscene")
-    if not top_question:
-        qm = QuestionManager()
-        game_slug = re.sub(r"[^a-zA-Z0-9]+", "_", game_name.lower())
-        top_question = qm.generate_question(game_key=game_slug, game_name=game_name, cutscene_title=raw_output_name)
 
     words_to_burn = []
     if args.enable_subtitles:
@@ -433,6 +429,18 @@ def cmd_render_cloud_job(args):
             f"clip has only {len(words_to_burn)} spoken words (< MIN_DIALOGUE_WORDS={min_words}); "
             "likely an outro, credits or gameplay, not a cutscene"
         )
+
+    # Hook written from what is actually said/shown in this clip (after it passed every check).
+    if not top_question:
+        from core.hook_writer import write_hook
+        transcript = " ".join(str(w.get("w", "")) for w in words_to_burn)
+        scene_name = os.path.splitext(raw_output_name)[0].replace("_", " ")
+        top_question = write_hook(game_name, scene_name, transcript, clip_class)
+    if not top_question:
+        qm = QuestionManager()
+        game_slug = re.sub(r"[^a-zA-Z0-9]+", "_", game_name.lower())
+        top_question = qm.generate_question(game_key=game_slug, game_name=game_name, cutscene_title=raw_output_name)
+    print(f"💡 Top Engaging Question: \"{top_question}\"")
 
     if words_to_burn or top_question:
         SubtitleBuilder.generate_anidoc_ass(
@@ -711,13 +719,8 @@ def cmd_daily_job(args):
             end_sec = picked["end"]
             scene_title = picked["scene_title"]
 
-            top_question = qm.generate_question(
-                game_key=candidate.get("game_key", g_key),
-                game_name=game_name,
-                cutscene_title=scene_title,
-                record=False,
-            )
-            print(f"💡 Top Engaging Question: \"{top_question}\"")
+            # The hook is written inside the render, from the clip's own dialogue.
+            top_question = None
 
             render_args = argparse.Namespace(
                 url=vid_url,
@@ -739,7 +742,6 @@ def cmd_daily_job(args):
             try:
                 cmd_render_cloud_job(render_args)
                 rendered_successfully = True
-                qm.record_question(top_question)
                 _clear_block_state()
                 break
             except YouTubeBlockedError as e:

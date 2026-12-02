@@ -37,6 +37,7 @@ on:
 permissions:
   contents: write
   actions: write
+  models: read
 
 concurrency:
   group: daily-walkthrough-short-${{ github.ref }}
@@ -265,6 +266,7 @@ jobs:
           INPUT_GAME: ${{ inputs.game }}
           FORCE_RUN: ${{ inputs.force_run }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           YOUTUBE_PROXY: ${{ secrets.YOUTUBE_PROXY }}
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID || secrets.CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET || secrets.CLIENT_SECRET }}
