@@ -1,7 +1,7 @@
 """
 Writes the top-of-screen hook from what is actually said and shown in the clip.
 
-1. LLM (free GitHub Models via the workflow's GITHUB_TOKEN, or Groq when GROQ_API_KEY is set)
+1. LLM (Groq, free key in the GROQ_API_KEY secret)
    reads the clip's transcript and writes a short curiosity-gap question.
 2. Fallback: themed templates picked from the transcript's words and the clip type.
 Never repeats a hook already in question_history.json.
@@ -97,15 +97,11 @@ def _post(url: str, key: str, model: str, messages: list) -> str:
 
 
 def _chat(messages: list) -> Optional[str]:
-    """OpenAI-compatible chat: Groq if keyed, then GitHub Models (two endpoints) with GITHUB_TOKEN."""
+    """OpenAI-compatible chat via Groq (free key in GROQ_API_KEY). GitHub Models was retired in July 2026."""
     routes = []
     groq = os.environ.get("GROQ_API_KEY", "").strip()
-    gh = os.environ.get("GITHUB_TOKEN", "").strip()
     if groq:
         routes.append(("https://api.groq.com/openai/v1/chat/completions", groq, os.environ.get("HOOK_MODEL", "llama-3.3-70b-versatile")))
-    if gh:
-        routes.append(("https://models.github.ai/inference/chat/completions", gh, "openai/gpt-4o-mini"))
-        routes.append(("https://models.inference.ai.azure.com/chat/completions", gh, "gpt-4o-mini"))
     last = None
     for url, key, model in routes:
         try:
