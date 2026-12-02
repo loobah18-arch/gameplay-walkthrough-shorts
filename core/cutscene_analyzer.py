@@ -247,13 +247,34 @@ class CutsceneAnalyzer:
         "gameplay", "free roam", "freeroam", "roaming", "exploration", "side quest",
         "looting", "driving around", "traversal", "inventory", "open world",
         "collectible", "easter egg", "tutorial", "practice",
+        # uploader / packaging segments, never story
+        "outro", "intro", "credits", "end screen", "endscreen", "end card", "thanks for watching",
+        "subscribe", "sponsor", "announcement", "q&a", "giveaway", "recap", "previously on",
+        "main menu", "menu", "settings", "loading", "trophy", "trophies", "achievement",
+        "puzzle", "crafting", "upgrade", "skill tree", "photo mode", "stream",
     ]
 
-    CUTSCENE_WHITELIST_KEYWORDS = [
-        "cutscene", "cinematic", "ending", "story", "confrontation", "interrogation",
-        "decision", "choice", "climax", "final", "meeting", "face off", "standoff",
-        "dialogue", "conversation", "boss", "reveal", "truth", "death",
-    ]
+    # Weighted: what makes a strong Short (fights, chases, funny, big story beats).
+    CUTSCENE_KEYWORD_WEIGHTS = {
+        # fights
+        "fight": 22, "battle": 22, "boss": 22, "duel": 22, "showdown": 22, "shootout": 22,
+        "ambush": 20, "brawl": 20, "attack": 16, "assault": 16, "war": 14, "kill": 14,
+        "vs": 12, "versus": 12, "face off": 18, "standoff": 18, "confrontation": 20,
+        "final stand": 20, "siege": 16, "sword": 10, "gunfight": 22,
+        # chases / escapes
+        "chase": 22, "escape": 20, "pursuit": 20, "run for": 14, "getaway": 18,
+        "car chase": 24, "heist": 18, "infiltration": 10, "rescue": 16,
+        # funny
+        "funny": 22, "hilarious": 22, "joke": 16, "prank": 18, "awkward": 14, "comedy": 18,
+        "banter": 14, "laugh": 14, "drunk": 12,
+        # important story beats
+        "cutscene": 15, "cinematic": 15, "ending": 15, "story": 8, "climax": 20, "final": 12,
+        "reveal": 20, "twist": 20, "betrayal": 22, "betray": 22, "death": 18, "dies": 18,
+        "sacrifice": 22, "truth": 15, "decision": 15, "choice": 15, "interrogation": 15,
+        "reunion": 14, "goodbye": 14, "confession": 16, "execution": 18, "revenge": 18,
+        "meeting": 6, "dialogue": 6, "conversation": 6,
+    }
+    CUTSCENE_WHITELIST_KEYWORDS = list(CUTSCENE_KEYWORD_WEIGHTS)
 
     @classmethod
     def score_chapter_cutscene_affinity(cls, title: str) -> float:
@@ -264,15 +285,16 @@ class CutsceneAnalyzer:
         if not title:
             return 0.0
         lower = title.lower()
+        padded = " " + re.sub(r"[^a-z0-9&' ]+", " ", lower) + " "
         for bad in cls.GAMEPLAY_BLACKLIST_KEYWORDS:
-            if bad in lower:
+            if f" {bad} " in padded:
                 return -100.0  # Hard reject
 
         score = 0.0
-        for good in cls.CUTSCENE_WHITELIST_KEYWORDS:
-            if good in lower:
-                score += 15.0
-        return score
+        for good, weight in cls.CUTSCENE_KEYWORD_WEIGHTS.items():
+            if f" {good}" in padded:  # prefix match: fight -> fights/fighting
+                score += weight
+        return min(score, 60.0)
 
     def find_viral_segments(
         self,

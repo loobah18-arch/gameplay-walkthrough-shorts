@@ -271,7 +271,7 @@ jobs:
           MIN_SOURCE_HEIGHT: ${{ vars.MIN_SOURCE_HEIGHT || '360' }}
           HD_SOURCE_HEIGHT: ${{ vars.HD_SOURCE_HEIGHT || '720' }}
           OUTPUT_HEIGHT: ${{ vars.OUTPUT_HEIGHT || '2560' }}
-          OUTRO_GUARD_SECONDS: ${{ vars.OUTRO_GUARD_SECONDS || '90' }}
+          OUTRO_GUARD_SECONDS: ${{ vars.OUTRO_GUARD_SECONDS || '120' }}
           MIN_DIALOGUE_WORDS: ${{ vars.MIN_DIALOGUE_WORDS || '20' }}
         run: |
           set -euo pipefail

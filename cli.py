@@ -10,6 +10,7 @@ import json
 import math
 import os
 import re
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -347,6 +348,35 @@ def cmd_render_cloud_job(args):
     else:
         print(f"📦 Pre-staged raw video slice detected: {actual_raw}")
 
+    # 1b. Look at the pictures: trim end screens / promo cards / black off the clip edges,
+    # reject clips that are mostly frozen, and recognise fast action (fights, chases).
+    from core import clip_quality
+    span = clip_quality.live_span(actual_raw)
+    clip_class = span.get("class", "unknown")
+    clip_stats = span.get("stats", {})
+    trimmed = False
+    if span:
+        print(f"👀 Visual check: class={clip_class}, stats={clip_stats}, live {span['keep_start']}s-{span['keep_end']}s, dead_share={span['dead_share']}")
+        if span["dead_share"] > 0.3 or clip_class == "static":
+            raise RuntimeError(f"clip is mostly frozen frames (end screen, menu, promo or credits): {span}")
+        if span["keep_start"] > 0 or span["keep_end"] < clip_duration - 2.5:
+            new_len = span["keep_end"] - span["keep_start"]
+            if new_len < 25:
+                raise RuntimeError(f"only {new_len:.0f}s of live footage after trimming end screens/promos")
+            trimmed_path = f"{temp_stem}_live.mp4"
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-y", "-ss", str(span["keep_start"]), "-i", actual_raw,
+                 "-t", str(new_len), "-c:v", "libx264", "-preset", "veryfast", "-crf", "16",
+                 "-c:a", "aac", "-b:a", "192k", trimmed_path],
+                check=True,
+            )
+            print(f"✂️ Trimmed dead frames: kept {span['keep_start']}s-{span['keep_end']}s ({new_len:.0f}s)")
+            actual_raw = trimmed_path
+            start_time += span["keep_start"]
+            end_time = start_time + new_len
+            clip_duration = new_len
+            trimmed = True
+
     # 2. Extract transcript and generate ASS subtitles with AniDoc top question
     top_question = getattr(args, "top_question", None)
     game_name = getattr(args, "game", "Epic Game Cutscene")
@@ -377,8 +407,19 @@ def cmd_render_cloud_job(args):
 
     # A real story cutscene has dialogue. Almost no words means we grabbed an outro,
     # a credits roll, a menu or silent traversal: reject it so the next candidate is tried.
+    hits = clip_quality.outro_hits(words_to_burn)
+    strong = [h for h in hits if h in clip_quality.STRONG_OUTRO_PHRASES]
+    if strong or len(hits) >= 2:
+        raise RuntimeError(f"clip contains the uploader's outro/promo talk: {hits}")
+
     min_words = int(os.environ.get("MIN_DIALOGUE_WORDS", "20") or 0)
-    if args.enable_subtitles and min_words and len(words_to_burn) < min_words:
+    is_action = (
+        clip_class == "action" and not trimmed and span.get("dead_share", 1) == 0
+        and clip_stats.get("cuts_per_min", 99) <= 40
+    )
+    if is_action and len(words_to_burn) < min_words:
+        print(f"⚔️ Low dialogue ({len(words_to_burn)} words) but sustained action on screen: keeping it as a fight/chase scene.")
+    elif args.enable_subtitles and min_words and len(words_to_burn) < min_words:
         raise RuntimeError(
             f"clip has only {len(words_to_burn)} spoken words (< MIN_DIALOGUE_WORDS={min_words}); "
             "likely an outro, credits or gameplay, not a cutscene"
@@ -475,7 +516,7 @@ def _select_verified_cutscene(candidate, fetcher, analyzer, crawler, cookies_pat
     # Long uploads end with the channel's outro / end screen and often open with an
     # intro card: never let a clip touch the first INTRO_GUARD or last OUTRO_GUARD seconds.
     intro_guard = float(os.environ.get("INTRO_GUARD_SECONDS", "30") or 30)
-    outro_guard = float(os.environ.get("OUTRO_GUARD_SECONDS", "90") or 90)
+    outro_guard = float(os.environ.get("OUTRO_GUARD_SECONDS", "120") or 120)
     usable_end = (duration - outro_guard) if duration else None
     guarded = []
     for chap in chapters:
