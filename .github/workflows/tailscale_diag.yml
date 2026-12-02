@@ -26,11 +26,11 @@ jobs:
             curl -s -D hdr.txt -o policy.hujson -H "Authorization: Bearer $TOKEN" -H 'Accept: application/hujson' $API/acl
             ETAG=$(grep -i '^etag:' hdr.txt | cut -d' ' -f2- | tr -d '\r')
             cp policy.hujson policy.before.hujson
-            if grep -q '"tagOwners"' policy.hujson; then
+            if grep -qE '^[[:space:]]*"tagOwners"' policy.hujson; then
               python3 - "$TS_TAG" <<'PY'
           import re, sys
           t = sys.argv[1]; p = open("policy.hujson").read()
-          p = re.sub(r'("tagOwners"\s*:\s*\{)', r'\1\n\t\t"%s": ["autogroup:admin"],' % t, p, count=1)
+          p = re.sub(r'(?m)^(\s*"tagOwners"\s*:\s*\{)', r'\1\n\t\t"%s": ["autogroup:admin"],' % t, p, count=1)
           open("policy.hujson", "w").write(p)
           PY
             else
@@ -50,5 +50,10 @@ jobs:
           echo "== create key with $TS_TAG =="
           REQ=$(jq -nc --arg t "$TS_TAG" '{capabilities:{devices:{create:{reusable:false,ephemeral:true,preauthorized:true,tags:[$t]}}},expirySeconds:300,description:"diag"}')
           curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "$REQ" $API/keys | jq -c '{message, ok: (.id != null), tags: .capabilities.devices.create.tags}'
+          if [ "$ADD_TAG" = "true" ]; then
+            curl -s -H "Authorization: Bearer $TOKEN" "$API/devices?fields=all" | jq -r '.devices[] | select((.advertisedRoutes // []) | index("0.0.0.0/0")) | select(((.enabledRoutes // []) | index("0.0.0.0/0")) | not) | .id' | while read -r DID; do
+              echo "== approving exit node on device $DID: HTTP $(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"routes":["0.0.0.0/0","::/0"]}' https://api.tailscale.com/api/v2/device/$DID/routes)"
+            done
+          fi
           echo "== devices =="
           curl -s -H "Authorization: Bearer $TOKEN" "$API/devices?fields=all" | jq -c '.devices[] | {name, os, online: .connectedToControl, advertised: .advertisedRoutes, enabled: .enabledRoutes}'
