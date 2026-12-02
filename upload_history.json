@@ -167,5 +167,18 @@
     "published": true,
     "youtube_id": "ENY45DB7kaE",
     "status": "published"
+  },
+  {
+    "timestamp": "2026-12-02T03:28:22.709124+00:00",
+    "title": "Final confrontation | The Last of Us Part 1",
+    "game_name": "The Last of Us Part 1",
+    "source_video_id": "-H319ys4Tb8",
+    "cutscene_title": "Final_confrontation_letterbox.mp4",
+    "top_question": "FINAL CONFRONTATION | COULD ANYONE SURVIVE THIS CONFRONTATION?",
+    "file": "Final_confrontation_letterbox.mp4",
+    "duration": 55.0,
+    "published": true,
+    "youtube_id": "wSrkx6NUMcg",
+    "status": "published"
   }
 ]
