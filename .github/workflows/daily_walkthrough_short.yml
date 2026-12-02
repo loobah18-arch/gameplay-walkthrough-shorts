@@ -86,6 +86,8 @@ jobs:
     if: needs.preflight_gate.outputs.proceed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 50
+    env:
+      TS_ENABLED: ${{ secrets.TS_OAUTH_CLIENT_ID != '' || secrets.TS_AUTHKEY != '' }}
 
     steps:
       - name: 🛡️ Launch bgutil PO Token Provider Container
@@ -136,6 +138,52 @@ jobs:
             fi
             sleep 2
           done
+
+      # ── Residential IP via the owner's phone ─────────────────────────────────────
+      # YouTube bot-walls GitHub's datacenter IPs. If Tailscale secrets are set, the
+      # runner joins the tailnet and routes its traffic through the phone (Tailscale
+      # app → "Run as exit node"). If the phone is offline, the job falls back to the
+      # cookies + PO token path exactly as before.
+      - name: 📱 Connect to phone via Tailscale
+        id: ts
+        if: ${{ env.TS_ENABLED == 'true' }}
+        continue-on-error: true
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          authkey: ${{ secrets.TS_AUTHKEY }}
+          tags: ${{ secrets.TS_OAUTH_CLIENT_ID != '' && 'tag:ci' || '' }}
+          hostname: gh-shorts-${{ github.run_id }}
+          timeout: 1m
+          retry: 2
+
+      - name: 🌐 Route YouTube traffic through phone (exit node)
+        id: phone_route
+        if: ${{ steps.ts.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          TS_EXIT_NODE: ${{ vars.TS_EXIT_NODE }}
+        run: |
+          set -u
+          BEFORE=$(curl -s -m 10 https://api.ipify.org || echo "?")
+          NODE="${TS_EXIT_NODE:-}"
+          if [ -z "$NODE" ]; then
+            NODE=$(tailscale status --json | python3 -c "import json,sys; d=json.load(sys.stdin); c=[p.get('TailscaleIPs',[''])[0] for p in (d.get('Peer') or {}).values() if p.get('ExitNodeOption') and p.get('Online')]; print(c[0] if c else '')")
+          fi
+          if [ -z "$NODE" ]; then
+            echo "::warning title=Phone offline::No online Tailscale exit node found. Using cookies + PO token fallback. Open Tailscale on the phone and keep 'Run as exit node' on."
+            exit 0
+          fi
+          if sudo tailscale set --exit-node="$NODE" --exit-node-allow-lan-access=true && sleep 3 \
+             && AFTER=$(curl -s -m 20 https://api.ipify.org) && [ -n "$AFTER" ] && [ "$AFTER" != "$BEFORE" ]; then
+            echo "✅ Routing through phone $NODE (public IP $BEFORE → $AFTER)"
+            echo "active=true" >> "$GITHUB_OUTPUT"
+            echo "📱 Downloads routed through the phone's mobile IP." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning title=Phone route failed::Exit node $NODE did not pass traffic. Using cookies + PO token fallback."
+            sudo tailscale set --exit-node= || true
+          fi
 
       - name: 🛡️ Generate YouTube PO Token via Node.js
         id: pot_gen
@@ -226,6 +274,11 @@ jobs:
             "${UPLOAD_ARG[@]}" \
             "${COOKIE_ARGS[@]}" \
             "${POT_ARGS[@]}"
+
+      - name: 🔌 Stop routing through phone
+        if: ${{ always() && steps.phone_route.outputs.active == 'true' }}
+        continue-on-error: true
+        run: sudo tailscale set --exit-node= || true
 
       - name: 📅 Calculate Next Exact Upload Cron & Commit History
         if: always()
