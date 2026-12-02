@@ -1,6 +1,11 @@
 name: Tailscale diagnostics
 on:
   workflow_dispatch:
+    inputs:
+      add_tag:
+        description: "Add tagOwners for TS_TAG to the tailnet policy if missing"
+        type: boolean
+        default: false
 jobs:
   diag:
     runs-on: ubuntu-latest
@@ -10,13 +15,40 @@ jobs:
           CID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           SEC: ${{ secrets.TS_OAUTH_SECRET }}
           TS_TAG: ${{ vars.TS_TAG || 'tag:ci' }}
+          ADD_TAG: ${{ inputs.add_tag }}
         run: |
           TOKEN=$(curl -s -d "client_id=$CID" -d "client_secret=$SEC" https://api.tailscale.com/api/v2/oauth/token | jq -r '.access_token // empty')
           [ -n "$TOKEN" ] || { echo "token exchange failed"; exit 1; }
-          echo "== tagOwners in policy =="
-          curl -s -H "Authorization: Bearer $TOKEN" -H 'Accept: application/json' https://api.tailscale.com/api/v2/tailnet/-/acl | jq -c '.tagOwners // "NONE"'
+          API=https://api.tailscale.com/api/v2/tailnet/-
+          OWNERS=$(curl -s -H "Authorization: Bearer $TOKEN" -H 'Accept: application/json' $API/acl | jq -c '.tagOwners // {}')
+          echo "== tagOwners in policy: $OWNERS"
+          if [ "$ADD_TAG" = "true" ] && ! echo "$OWNERS" | jq -e --arg t "$TS_TAG" 'has($t)' >/dev/null; then
+            curl -s -D hdr.txt -o policy.hujson -H "Authorization: Bearer $TOKEN" -H 'Accept: application/hujson' $API/acl
+            ETAG=$(grep -i '^etag:' hdr.txt | cut -d' ' -f2- | tr -d '\r')
+            cp policy.hujson policy.before.hujson
+            if grep -q '"tagOwners"' policy.hujson; then
+              python3 - "$TS_TAG" <<'PY'
+          import re, sys
+          t = sys.argv[1]; p = open("policy.hujson").read()
+          p = re.sub(r'("tagOwners"\s*:\s*\{)', r'\1\n\t\t"%s": ["autogroup:admin"],' % t, p, count=1)
+          open("policy.hujson", "w").write(p)
+          PY
+            else
+              python3 - "$TS_TAG" <<'PY'
+          import sys
+          t = sys.argv[1]; p = open("policy.hujson").read()
+          i = p.index("{")
+          p = p[:i+1] + '\n\t"tagOwners": {\n\t\t"%s": ["autogroup:admin"],\n\t},' % t + p[i+1:]
+          open("policy.hujson", "w").write(p)
+          PY
+            fi
+            echo "== validating"; curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/hujson' --data-binary @policy.hujson $API/acl/validate; echo
+            CODE=$(curl -s -o post.txt -w '%{http_code}' -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/hujson' -H "If-Match: $ETAG" --data-binary @policy.hujson $API/acl)
+            echo "== save policy: HTTP $CODE $(head -c 300 post.txt)"
+            curl -s -H "Authorization: Bearer $TOKEN" -H 'Accept: application/json' $API/acl | jq -c '"tagOwners now: \(.tagOwners)"'
+          fi
           echo "== create key with $TS_TAG =="
           REQ=$(jq -nc --arg t "$TS_TAG" '{capabilities:{devices:{create:{reusable:false,ephemeral:true,preauthorized:true,tags:[$t]}}},expirySeconds:300,description:"diag"}')
-          curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "$REQ" https://api.tailscale.com/api/v2/tailnet/-/keys | jq -c '{message, id, tags: .capabilities.devices.create.tags}'
-          echo "== devices (exit nodes) =="
-          curl -s -H "Authorization: Bearer $TOKEN" "https://api.tailscale.com/api/v2/tailnet/-/devices" | jq -c '.devices[] | {name, os, online: .connectedToControl, tags}'
+          curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "$REQ" $API/keys | jq -c '{message, ok: (.id != null), tags: .capabilities.devices.create.tags}'
+          echo "== devices =="
+          curl -s -H "Authorization: Bearer $TOKEN" "$API/devices?fields=all" | jq -c '.devices[] | {name, os, online: .connectedToControl, advertised: .advertisedRoutes, enabled: .enabledRoutes}'
