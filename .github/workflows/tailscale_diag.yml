@@ -1,0 +1,22 @@
+name: Tailscale diagnostics
+on:
+  workflow_dispatch:
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check OAuth client, tag owners and key creation
+        env:
+          CID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          SEC: ${{ secrets.TS_OAUTH_SECRET }}
+          TS_TAG: ${{ vars.TS_TAG || 'tag:ci' }}
+        run: |
+          TOKEN=$(curl -s -d "client_id=$CID" -d "client_secret=$SEC" https://api.tailscale.com/api/v2/oauth/token | jq -r '.access_token // empty')
+          [ -n "$TOKEN" ] || { echo "token exchange failed"; exit 1; }
+          echo "== tagOwners in policy =="
+          curl -s -H "Authorization: Bearer $TOKEN" -H 'Accept: application/json' https://api.tailscale.com/api/v2/tailnet/-/acl | jq -c '.tagOwners // "NONE"'
+          echo "== create key with $TS_TAG =="
+          REQ=$(jq -nc --arg t "$TS_TAG" '{capabilities:{devices:{create:{reusable:false,ephemeral:true,preauthorized:true,tags:[$t]}}},expirySeconds:300,description:"diag"}')
+          curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "$REQ" https://api.tailscale.com/api/v2/tailnet/-/keys | jq -c '{message, id, tags: .capabilities.devices.create.tags}'
+          echo "== devices (exit nodes) =="
+          curl -s -H "Authorization: Bearer $TOKEN" "https://api.tailscale.com/api/v2/tailnet/-/devices" | jq -c '.devices[] | {name, os, online: .connectedToControl, tags}'
