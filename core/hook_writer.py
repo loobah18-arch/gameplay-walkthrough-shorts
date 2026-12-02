@@ -10,6 +10,7 @@ import json
 import os
 import random
 import re
+import urllib.error
 import urllib.request
 from typing import List, Optional
 
@@ -78,25 +79,43 @@ def _valid(hook: str, history: set) -> bool:
     return 3 <= len(words) <= 9 and len(hook) <= 52 and hook not in history
 
 
+def _post(url: str, key: str, model: str, messages: list) -> str:
+    body = json.dumps({"model": model, "messages": messages, "temperature": 0.9, "max_tokens": 60}).encode()
+    req = urllib.request.Request(url, data=body, headers={
+        "Authorization": f"Bearer {key}", "Content-Type": "application/json",
+        "Accept": "application/json", "User-Agent": "gw-shorts",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=25) as r:
+            raw = r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"{url} HTTP {e.code}: {e.read()[:200]!r}")
+    try:
+        return json.loads(raw)["choices"][0]["message"]["content"]
+    except Exception:
+        raise RuntimeError(f"{url} bad body: {raw[:200]!r}")
+
+
 def _chat(messages: list) -> Optional[str]:
-    """OpenAI-compatible chat call: Groq if keyed, else GitHub Models with GITHUB_TOKEN."""
+    """OpenAI-compatible chat: Groq if keyed, then GitHub Models (two endpoints) with GITHUB_TOKEN."""
+    routes = []
     groq = os.environ.get("GROQ_API_KEY", "").strip()
     gh = os.environ.get("GITHUB_TOKEN", "").strip()
     if groq:
-        url, key = "https://api.groq.com/openai/v1/chat/completions", groq
-        model = os.environ.get("HOOK_MODEL", "llama-3.3-70b-versatile")
-    elif gh:
-        url, key = "https://models.github.ai/inference/chat/completions", gh
-        model = os.environ.get("HOOK_MODEL", "openai/gpt-4o-mini")
-    else:
-        return None
-    body = json.dumps({"model": model, "messages": messages, "temperature": 0.9, "max_tokens": 60}).encode()
-    req = urllib.request.Request(url, data=body, headers={
-        "Authorization": f"Bearer {key}", "Content-Type": "application/json", "User-Agent": "gw-shorts",
-    })
-    with urllib.request.urlopen(req, timeout=25) as r:
-        data = json.loads(r.read().decode())
-    return data["choices"][0]["message"]["content"]
+        routes.append(("https://api.groq.com/openai/v1/chat/completions", groq, os.environ.get("HOOK_MODEL", "llama-3.3-70b-versatile")))
+    if gh:
+        routes.append(("https://models.github.ai/inference/chat/completions", gh, "openai/gpt-4o-mini"))
+        routes.append(("https://models.inference.ai.azure.com/chat/completions", gh, "gpt-4o-mini"))
+    last = None
+    for url, key, model in routes:
+        try:
+            return _post(url, key, model, messages)
+        except Exception as exc:
+            last = exc
+            print(f"⚠️ hook LLM route failed: {exc}")
+    if last:
+        raise last
+    return None
 
 
 def llm_hook(game: str, scene: str, transcript: str, clip_class: str, history: set) -> Optional[str]:

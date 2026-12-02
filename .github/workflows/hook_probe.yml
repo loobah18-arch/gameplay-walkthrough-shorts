@@ -1,0 +1,25 @@
+name: Hook probe
+on: workflow_dispatch
+permissions:
+  contents: read
+  models: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import sys; sys.path.insert(0, '.')
+          from core.hook_writer import write_hook
+          samples = [
+            ("Detroit: Become Human", "Betrayal and final stand", "You lied to us. Markus, they're surrounding the camp. If we fight we die. If we run they hunt us down. I won't let them take our people.", "normal"),
+            ("The Last of Us Part 1", "Final confrontation", "Put the gun down Joel. She's the only one. You don't get to decide that. I'm taking her. Don't make me do this.", "normal"),
+            ("Grand Theft Auto V", "Trevor's business meeting", "You want to talk business? Fine. You call this a deal? Haha, are you serious right now? Get out of my house.", "action"),
+          ]
+          for g, s, t, c in samples:
+              print(g, "->", write_hook(g, s, t, c, record=False))
+          PY
