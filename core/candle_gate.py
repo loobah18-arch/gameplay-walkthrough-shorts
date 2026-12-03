@@ -37,8 +37,14 @@ NEAR_THRESHOLD_PERCENT = 0.85  # 85% of threshold (e.g. >= 1,700 views when thre
 NEAR_THRESHOLD_VIEWS = int(EARLY_VIEWS_THRESHOLD * NEAR_THRESHOLD_PERCENT)
 TIMER_DELAY_SECONDS = 3600     # 1 hour recheck timer
 
-# Layer 0 Constants: 24-Hour Minimum Upload Spacing Guard
-MIN_UPLOAD_SPACING_HOURS = 24.0  # Only trigger next upload after 24 hours of prior upload
+# Layer 0 Constants: daily-slot spacing guard (one published upload per ET day,
+# never two within 20h). The slot itself (12:00 PM America/New_York) lives in publish_slot.
+MIN_UPLOAD_SPACING_HOURS = 20.0
+
+try:
+    from core.publish_slot import et_date as _et_date
+except ImportError:  # script-dir import
+    from publish_slot import et_date as _et_date
 
 
 class CandleGate:
@@ -52,38 +58,54 @@ class CandleGate:
         elapsed_hours: float,
         min_spacing_hours: float = MIN_UPLOAD_SPACING_HOURS,
         max_inline_wait_hours: float = 0.5,
+        last_published_at: Optional[datetime] = None,
+        now: Optional[datetime] = None,
     ) -> Dict[str, Any]:
         """
-        Layer 0 - 24-Hour Spacing Gate:
-        Ensures the next upload is only triggered after at least 24 hours have elapsed
-        since the active video was uploaded.
-        If within max_inline_wait_hours (<= 30 min) of the 24h mark, triggers an inline sleep
-        to protect against runner jitter and avoid an unnecessary 12-hour skip.
+        Layer 0 - Daily-slot spacing gate:
+        At most one published upload per America/New_York calendar day, and never two
+        within min_spacing_hours (20h). The ET-day rule is applied when both
+        last_published_at and now are given; elapsed_hours alone checks the 20h floor.
+        If within max_inline_wait_hours of the 20h mark (and on a new ET day), an inline
+        sleep is suggested; the pre-flight gate passes 0 so the runner never sleeps here.
         """
-        can_upload = elapsed_hours >= min_spacing_hours
+        same_et_day = bool(
+            last_published_at is not None and now is not None
+            and _et_date(last_published_at) >= _et_date(now)
+        )
+        can_upload = elapsed_hours >= min_spacing_hours and not same_et_day
         remaining_hours = max(min_spacing_hours - elapsed_hours, 0.0)
-        requires_spacing_sleep = (not can_upload) and (0 < remaining_hours <= max_inline_wait_hours)
+        requires_spacing_sleep = (
+            (not can_upload) and not same_et_day and (0 < remaining_hours <= max_inline_wait_hours)
+        )
         spacing_sleep_seconds = int(remaining_hours * 3600.0) + 5 if requires_spacing_sleep else 0
 
-        if not can_upload and not requires_spacing_sleep:
-            decision = "UPLOAD_BLOCKED_24H_SPACING"
+        if same_et_day:
+            decision = "UPLOAD_BLOCKED_SAME_ET_DAY"
             recommendation = (
-                f"⏳ 24-Hour Spacing Guard: Active video was uploaded {elapsed_hours:.1f}h ago "
-                f"(< {min_spacing_hours:.0f}h required). Holding next upload to protect its initial 24h circulation window. "
+                f"⏳ Daily Slot Guard: a Short was already published on ET day "
+                f"{_et_date(last_published_at).isoformat()} ({elapsed_hours:.1f}h ago). "
+                f"One upload per ET day; next upload at the next daily slot."
+            )
+        elif not can_upload and not requires_spacing_sleep:
+            decision = "UPLOAD_BLOCKED_MIN_SPACING"
+            recommendation = (
+                f"⏳ Daily Slot Guard: Active video was uploaded {elapsed_hours:.1f}h ago "
+                f"(< {min_spacing_hours:.0f}h minimum between uploads). "
                 f"Next upload permitted in {remaining_hours:.1f}h."
             )
         elif requires_spacing_sleep:
             decision = "SPACING_WAIT_INLINE"
             recommendation = (
-                f"⏱️ 24-Hour Spacing Guard: Active video was uploaded {elapsed_hours:.1f}h ago. "
+                f"⏱️ Daily Slot Guard: Active video was uploaded {elapsed_hours:.1f}h ago. "
                 f"Remaining wait ({remaining_hours * 60:.1f} min) is within inline window ({max_inline_wait_hours * 60:.0f} min). "
-                f"Waiting inline for {spacing_sleep_seconds // 60}m before upload to maintain daily cadence."
+                f"Waiting inline for {spacing_sleep_seconds // 60}m before upload."
             )
         else:
             decision = "SPACING_CLEARED"
             recommendation = (
-                f"✅ 24-Hour Spacing Cleared: Active video has been up for {elapsed_hours:.1f}h "
-                f"(>= {min_spacing_hours:.0f}h). Evaluating performance under Layer 1 & Layer 2."
+                f"✅ Daily Slot Spacing Cleared: Active video has been up for {elapsed_hours:.1f}h "
+                f"(>= {min_spacing_hours:.0f}h, new ET day). Evaluating performance under Layer 1 & Layer 2."
             )
 
         return {
@@ -95,6 +117,7 @@ class CandleGate:
             "elapsed_hours": round(elapsed_hours, 2),
             "min_spacing_hours": min_spacing_hours,
             "remaining_hours": round(remaining_hours, 2),
+            "same_et_day": same_et_day,
             "recommendation": recommendation,
         }
 
@@ -365,8 +388,10 @@ class CandleGate:
             history_candles.append(hourly_velocity)
             history_candles = history_candles[-48:]
 
-            # Layer 0: 24-Hour Minimum Upload Spacing Guard
-            spacing_eval = self.evaluate_upload_spacing(elapsed_hours)
+            # Layer 0: daily-slot spacing guard (one per ET day, never within 20h)
+            spacing_eval = self.evaluate_upload_spacing(
+                elapsed_hours, last_published_at=published_at, now=now
+            )
 
             # Layer 1: Early Momentum Gate (>= 2,000 views within 12 hours)
             layer1_eval = self.evaluate_early_momentum(total_views, elapsed_hours)
@@ -385,7 +410,7 @@ class CandleGate:
             timer_seconds = layer1_eval.get("timer_seconds", 3600)
 
             # Precedence:
-            # 1. Layer 0: Strict 24h spacing guard (only trigger next upload after 24h)
+            # 1. Layer 0: daily-slot spacing guard (one per ET day, >= 20h apart)
             # 2. Layer 1: Early momentum gate (>=2k in 24h or 1h timer)
             # 3. Layer 2: Viral velocity gate (>=2.5k views/hr)
             requires_spacing_sleep = spacing_eval.get("requires_spacing_sleep", False)
@@ -395,7 +420,7 @@ class CandleGate:
                 final_decision = spacing_eval["decision"]
                 can_upload = False
                 final_recommendation = spacing_eval["recommendation"]
-                active_layer = "Layer 0 (24-Hour Spacing: Inline Wait)" if requires_spacing_sleep else "Layer 0 (24-Hour Minimum Spacing Guard)"
+                active_layer = "Layer 0 (Daily Slot Spacing: Inline Wait)" if requires_spacing_sleep else "Layer 0 (Daily Slot Spacing Guard)"
             elif not layer1_eval["can_upload"]:
                 final_decision = layer1_eval["decision"]
                 can_upload = False

@@ -12,7 +12,7 @@ from core.youtube_uploader import _resolve_oauth_env
 
 
 class TestSafetyAndSchedule(unittest.TestCase):
-    def test_preflight_blocks_within_24h_with_zero_sleep(self):
+    def test_preflight_blocks_within_20h_with_zero_sleep(self):
         with tempfile.TemporaryDirectory() as tmp:
             hist = Path(tmp) / "upload_history.json"
             now = datetime(2026, 11, 26, 12, 0, 0, tzinfo=timezone.utc)
@@ -24,14 +24,16 @@ class TestSafetyAndSchedule(unittest.TestCase):
                 "status": "published",
             }]))
 
-            res = decide(history_path=hist, now=now)
+            res = decide(history_path=hist, now=now, slot_mode=False)
             self.assertFalse(res["proceed"])
             self.assertEqual(res["elapsed_hours"], 10.0)
             self.assertGreater(res["remaining_seconds"], 0)
-            # Due time is 24h + 2m after last_upload -> 02:02 UTC next day
-            self.assertEqual(res["next_cron"], "2 2 * * *")
+            # The cron is the fixed half-hourly check; it never drifts with the last upload.
+            self.assertEqual(res["next_cron"], "7,37 * * * *")
+            # Last upload 02:00 UTC (21:00 EST 11-25); today's 17:00 UTC slot is only 15h later -> next slot 11-27
+            self.assertEqual(res["due_at"], "2026-11-27T17:00:00Z")
 
-    def test_preflight_clears_after_24h_unless_live_velocity_blocks(self):
+    def test_preflight_clears_after_20h_unless_live_velocity_blocks(self):
         with tempfile.TemporaryDirectory() as tmp:
             hist = Path(tmp) / "upload_history.json"
             now = datetime(2026, 11, 26, 12, 0, 0, tzinfo=timezone.utc)
@@ -44,7 +46,7 @@ class TestSafetyAndSchedule(unittest.TestCase):
             }]))
 
             # Without live client -> cleared
-            res = decide(history_path=hist, now=now)
+            res = decide(history_path=hist, now=now, slot_mode=False)
             self.assertTrue(res["proceed"])
 
             # With mock client reporting viral velocity (>2500/hr) -> blocked by Layer 2
@@ -56,10 +58,10 @@ class TestSafetyAndSchedule(unittest.TestCase):
                 }]
             }
             state_path = Path(tmp) / "candle_state.json"
-            res_live = decide(history_path=hist, now=now, youtube_client=mock_yt, state_file=state_path)
+            res_live = decide(history_path=hist, now=now, youtube_client=mock_yt, state_file=state_path, slot_mode=False)
             self.assertFalse(res_live["proceed"])
 
-    def test_schedule_updater_writes_exact_cron(self):
+    def test_schedule_updater_reports_slot_and_keeps_fixed_cron(self):
         with tempfile.TemporaryDirectory() as tmp:
             hist = Path(tmp) / "upload_history.json"
             wf = Path(tmp) / "daily.yml"
@@ -74,9 +76,11 @@ class TestSafetyAndSchedule(unittest.TestCase):
             wf.write_text("on:\n  schedule:\n    - cron: '0 * * * *'\n")
 
             info = calculate_next_schedule(history_path=hist, now=now)
-            self.assertEqual(info["cron"], "42 14 * * *")
+            self.assertEqual(info["cron"], "7,37 * * * *")
+            self.assertEqual(info["due_at"], "2026-11-26T17:00:00Z")   # 12:00 EST
+            self.assertEqual(info["slot_cron_utc"], "0 17 * * *")
             self.assertTrue(update_workflow_cron(wf, info["cron"]))
-            self.assertIn("- cron: '42 14 * * *'", wf.read_text())
+            self.assertIn("- cron: '7,37 * * * *'", wf.read_text())
             self.assertFalse(update_workflow_cron(wf, info["cron"]))
 
     def test_candle_gate_layers(self):

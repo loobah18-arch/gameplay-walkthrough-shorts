@@ -1,10 +1,12 @@
-name: ⏰ 24-Hour Daily Walkthrough Cutscene Shorts Pipeline
+name: ⏰ Daily 12:00 ET Walkthrough Cutscene Shorts Pipeline
 
 on:
   schedule:
-    # Cheap half-hourly check. The pre-flight gate decides whether a Short is due
-    # (24h spacing, channel velocity, download back-off), so a dropped or blocked
-    # run is retried automatically instead of waiting a whole day.
+    # Cheap half-hourly check. Shorts publish at a fixed slot, 12:00 PM America/New_York
+    # (±20 min; 17:00 UTC under EST, 16:00 UTC under EDT). The pre-flight gate lets through
+    # only the run that starts in the window before the slot (one upload per ET day, never two
+    # within 20h, channel velocity, download back-off); the clipper renders, then waits for
+    # the slot before uploading.
     - cron: '7,37 * * * *'
 
   workflow_dispatch:
@@ -24,7 +26,7 @@ on:
           - 'cyberpunk_2077'
           - 'the_last_of_us'
       force_run:
-        description: 'Bypass 24-hour pre-flight spacing gate'
+        description: 'Bypass the pre-flight spacing gate and the 12:00 ET slot wait'
         required: false
         default: false
         type: boolean
@@ -70,7 +72,7 @@ jobs:
         run: |
           python3 -m pip install --quiet google-api-python-client google-auth
 
-      - name: 🕯️ Evaluate Layer 0 (24h) & Layer 1/2 Channel Telemetry
+      - name: 🕯️ Evaluate Daily Slot, Layer 0 Spacing & Layer 1/2 Channel Telemetry
         id: gate
         env:
           PREFLIGHT_BYPASS: ${{ inputs.force_run || github.event_name != 'schedule' }}
@@ -82,11 +84,14 @@ jobs:
           python3 core/preflight_gate.py
 
   daily_walkthrough_short:
-    name: 🎮 24h Autonomous Cutscene Clipper
+    name: 🎮 Daily Slot Autonomous Cutscene Clipper
     needs: preflight_gate
     if: needs.preflight_gate.outputs.proceed == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    # Starts up to 55 min before the 12:00 ET slot, renders (search budget 32 min, capped so
+    # the render can still publish by slot+20), waits for the slot, then uploads.
+    # Worst case ~55 + 20 + upload, so 95 min leaves headroom.
+    timeout-minutes: 95
     env:
       TS_ENABLED: ${{ secrets.TS_OAUTH_CLIENT_ID != '' || secrets.TS_AUTHKEY != '' }}
 
@@ -199,12 +204,18 @@ jobs:
         run: |
           set -u
           BEFORE=$(curl -s -m 10 https://api.ipify.org || echo "?")
-          NODE="${TS_EXIT_NODE:-}"
+          read -r NODE STATE <<< "$(python3 core/phone_route.py resolve "${TS_EXIT_NODE:-}" || true)" || true
+          NODE="${NODE:-}"; STATE="${STATE:-}"
           if [ -z "$NODE" ]; then
-            NODE=$(tailscale status --json | python3 -c "import json,sys; d=json.load(sys.stdin); c=[p.get('TailscaleIPs',[''])[0] for p in (d.get('Peer') or {}).values() if p.get('ExitNodeOption') and p.get('Online')]; print(c[0] if c else '')")
+            echo "::warning title=Phone offline::No Tailscale exit node found. Using cookies + PO token fallback. Open Tailscale on the phone and keep 'Run as exit node' on."
+            exit 0
           fi
-          if [ -z "$NODE" ]; then
-            echo "::warning title=Phone offline::No online Tailscale exit node found. Using cookies + PO token fallback. Open Tailscale on the phone and keep 'Run as exit node' on."
+          if [ "$STATE" != "online" ]; then
+            # Phone-wait: the clipper polls `tailscale status --json` for up to PHONE_WAIT_MINUTES
+            # (10) right before its first download, then falls back to cookies + PO token.
+            echo "📱 Exit node $NODE is offline right now; the clipper will wait up to ${PHONE_WAIT_MINUTES:-10} min for it before downloading."
+            echo "active=true" >> "$GITHUB_OUTPUT"
+            echo "PHONE_EXIT_NODE=$NODE" >> "$GITHUB_ENV"
             exit 0
           fi
           if sudo tailscale set --exit-node="$NODE" --exit-node-allow-lan-access=true && sleep 3 \
@@ -274,6 +285,9 @@ jobs:
           YT_PO_TOKEN: ${{ steps.pot_gen.outputs.po_token }}
           YT_VISITOR_DATA: ${{ steps.pot_gen.outputs.visitor_data }}
           JOB_DEADLINE_MINUTES: ${{ vars.JOB_DEADLINE_MINUTES || '32' }}
+          # Scheduled runs hold the upload for the 12:00 PM America/New_York slot (±20 min).
+          SLOT_WAIT: ${{ github.event_name == 'schedule' && inputs.force_run != true }}
+          PHONE_WAIT_MINUTES: ${{ vars.PHONE_WAIT_MINUTES || '10' }}
           MIN_SOURCE_HEIGHT: ${{ vars.MIN_SOURCE_HEIGHT || '360' }}
           HD_SOURCE_HEIGHT: ${{ vars.HD_SOURCE_HEIGHT || '720' }}
           OUTPUT_HEIGHT: ${{ vars.OUTPUT_HEIGHT || '2560' }}
@@ -326,7 +340,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-          # The schedule is a fixed half-hourly gate now; just report when the next Short is due.
+          # The schedule is a fixed half-hourly gate; just report the next 12:00 ET slot.
           python3 core/schedule_updater.py || true
 
           git add -A upload_history.json question_history.json candle_gate_state.json download_block_state.json 2>/dev/null || true

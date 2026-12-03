@@ -183,22 +183,55 @@ class VideoRenderer:
         except Exception:
             return 0
 
-    @staticmethod
-    def _phone_route(on: bool) -> None:
-        """Send traffic through the user's phone (Tailscale exit node) only while downloading."""
+    # Phone route state: whether downloads currently go through the phone, and how much
+    # of the one-per-job phone wait (PHONE_WAIT_MINUTES, default 10) is left.
+    _phone_on = False
+    _phone_wait_left: Optional[float] = None
+
+    @classmethod
+    def _phone_ready(cls, node: str) -> bool:
+        """True when the exit node is online, waiting for it (once per job) up to the budget."""
+        from core import phone_route
+        if cls._phone_wait_left is None:
+            cls._phone_wait_left = phone_route.wait_budget_seconds()
+        t0 = time.monotonic()
+        ok = phone_route.wait_until_online(node, cls._phone_wait_left)
+        cls._phone_wait_left = max(cls._phone_wait_left - (time.monotonic() - t0), 0.0)
+        if not ok:
+            print(f"⚠️ Phone exit node {node} still offline; downloading via cookies + PO token instead.", flush=True)
+        return ok
+
+    @classmethod
+    def _phone_route(cls, on: bool) -> bool:
+        """Send traffic through the user's phone (Tailscale exit node) only while downloading.
+        Never routes to an offline node (that would cut the runner off): waits for it first."""
         node = os.environ.get("PHONE_EXIT_NODE", "").strip()
         if not node:
-            return
+            cls._phone_on = False
+            return False
+        if on and not cls._phone_ready(node):
+            cls._phone_on = False
+            return False
+        if not on and not cls._phone_on:
+            return False
         cmd = ["sudo", "tailscale", "set", f"--exit-node={node if on else ''}"]
         if on:
             cmd.append("--exit-node-allow-lan-access=true")
         try:
-            subprocess.run(cmd, capture_output=True, timeout=30)
+            res = subprocess.run(cmd, capture_output=True, timeout=30)
+            if on and res.returncode != 0:
+                print(f"⚠️ Could not switch phone route on (exit {res.returncode}); using cookies + PO token.")
+                cls._phone_on = False
+                return False
             if on:
                 time.sleep(2)
+            cls._phone_on = on
             print(f"📱 Phone route {'ON' if on else 'off'}")
+            return on
         except Exception as exc:
             print(f"⚠️ Could not switch phone route: {exc}")
+            cls._phone_on = False
+            return False
 
     @classmethod
     def download_video_section(cls, *args, **kwargs) -> str:
@@ -285,7 +318,7 @@ class VideoRenderer:
 
         # Tier 0: through the phone's home/mobile IP the cookie-less visionos client
         # serves real HD (1080p) while tv/web_safari tend to stall: try it first.
-        if os.environ.get("PHONE_EXIT_NODE", "").strip():
+        if cls._phone_on:
             print("📱 [Tier 0] Phone route active: trying visionos for HD first...")
             cmd0 = cls.build_ytdlp_download_cmd(
                 video_url=video_url, start_time=start_time, end_time=end_time,

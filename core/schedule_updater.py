@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """
-Dynamic Schedule Calculator & Workflow Cron Updater.
+Daily Slot Schedule Reporter & Workflow Cron Keeper.
 
-Calculates the exact UTC timestamp when the 24-hour upload cooldown expires
-from upload_history.json and updates the GitHub Actions workflow cron schedule
-to trigger at that exact minute — eliminating runner sleeps.
+Shorts publish at a fixed slot, 12:00 PM America/New_York (±20 min), computed with
+zoneinfo so it holds across DST (17:00 UTC under EST, 16:00 UTC under EDT).
+This reports the next eligible slot from upload_history.json (one upload per ET
+day, never two within 20h). The workflow cron stays the fixed half-hourly
+'7,37 * * * *' check; the pre-flight gate lets through the run that starts in the
+window before the slot, so the cron never needs rewriting or drifts.
 """
 import argparse
 import json
@@ -17,24 +20,28 @@ from typing import Any, Dict, Optional
 
 try:
     from core.preflight_gate import _last_valid_upload, _parse_timestamp
+    from core import publish_slot
 except ImportError:
     from preflight_gate import _last_valid_upload, _parse_timestamp
+    import publish_slot
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_HISTORY = ROOT / "upload_history.json"
 DEFAULT_WORKFLOW = ROOT / ".github" / "workflows" / "daily_walkthrough_short.yml"
-FALLBACK_HOURLY_CRON = "0 * * * *"
+FALLBACK_HOURLY_CRON = publish_slot.WORKFLOW_CRON  # fixed half-hourly gate check
 
 
 def calculate_next_schedule(
     history_path: Path = DEFAULT_HISTORY,
-    min_spacing_hours: float = 24.0,
-    buffer_minutes: int = 2,
+    min_spacing_hours: float = publish_slot.MIN_GAP_HOURS,
+    buffer_minutes: int = 0,
     now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """
-    Computes the next eligible upload time and exact UTC cron expression.
-    Adds a small buffer (default +2m) so GitHub's scheduler wakes past 24.0h.
+    Computes the next eligible daily slot (12:00 PM ET) as UTC, plus the fixed workflow cron.
+    `cron` is always the fixed half-hourly check; `slot_cron_utc` is that slot's UTC
+    minute/hour for reference only (it moves by an hour at DST changes).
+    buffer_minutes is kept for call compatibility and ignored: the slot is fixed.
     """
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
@@ -46,44 +53,38 @@ def calculate_next_schedule(
         records = []
 
     rec, raw_ts = _last_valid_upload(records)
-    if rec is None or not raw_ts:
-        return {
-            "has_prior_upload": False,
-            "is_due": True,
-            "remaining_seconds": 0,
-            "due_at": None,
-            "cron": FALLBACK_HOURLY_CRON,
-            "reason": "No published upload in history; using hourly check cron.",
-        }
+    published_at = None
+    has_prior = rec is not None and bool(raw_ts)
+    if has_prior:
+        try:
+            published_at = _parse_timestamp(raw_ts)
+        except Exception:
+            published_at = None
 
-    try:
-        published_at = _parse_timestamp(raw_ts)
-    except Exception:
-        return {
-            "has_prior_upload": True,
-            "is_due": True,
-            "remaining_seconds": 0,
-            "due_at": None,
-            "cron": FALLBACK_HOURLY_CRON,
-            "reason": "Unparseable timestamp; using hourly check cron.",
-        }
+    due_at = publish_slot.next_eligible_slot(now, published_at, min_spacing_hours)
+    # Upload is due once the run window before this slot opens.
+    run_opens = due_at - timedelta(minutes=publish_slot.earliest_lead_minutes())
+    remaining_seconds = max(int(round((run_opens - now).total_seconds())), 0)
+    due_et = due_at.astimezone(publish_slot.ET)
 
-    due_at = published_at + timedelta(hours=min_spacing_hours, minutes=buffer_minutes)
-    remaining_seconds = max(int(round((due_at - now).total_seconds())), 0)
-    is_due = now >= due_at
-
-    # Target the exact UTC minute & hour for tomorrow's run
-    cron_expr = f"{due_at.minute} {due_at.hour} * * *"
-
-    return {
-        "has_prior_upload": True,
-        "last_upload_at": published_at.isoformat(),
+    out = {
+        "has_prior_upload": has_prior,
         "due_at": due_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "due_at_et": due_et.strftime("%Y-%m-%d %H:%M %Z"),
         "remaining_seconds": remaining_seconds,
-        "is_due": is_due,
-        "cron": cron_expr,
-        "reason": f"Next upload calculated for {due_at.strftime('%Y-%m-%d %H:%M UTC')} (cron: '{cron_expr}').",
+        "is_due": now >= run_opens,
+        "cron": FALLBACK_HOURLY_CRON,
+        "slot_cron_utc": f"{due_at.minute} {due_at.hour} * * *",
+        "reason": (
+            f"Next upload slot {due_et:%Y-%m-%d %H:%M %Z} = {due_at:%Y-%m-%d %H:%M UTC}; "
+            f"checked by the fixed cron '{FALLBACK_HOURLY_CRON}'."
+        ),
     }
+    if published_at is not None:
+        out["last_upload_at"] = published_at.isoformat()
+    elif has_prior:
+        out["reason"] = "Unparseable last-upload timestamp; " + out["reason"]
+    return out
 
 
 def update_workflow_cron(workflow_path: Path = DEFAULT_WORKFLOW, cron_expr: str = FALLBACK_HOURLY_CRON) -> bool:

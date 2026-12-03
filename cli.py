@@ -473,7 +473,14 @@ def cmd_render_cloud_job(args):
 
     # 5. Persist to upload history and publish only when --upload is enabled
     uploader = YouTubeUploader()
-    if getattr(args, "upload", False):
+    publish = bool(getattr(args, "upload", False))
+    slot_reason = ""
+    if publish and _slot_wait_enabled():
+        # Scheduled runs: render first, then hold the upload for the 12:00 PM ET slot.
+        from core import publish_slot
+        publish, slot_reason = publish_slot.wait_for_slot(uploader.history_path)
+        print(("🕛 " if publish else "⛔ Not publishing: ") + slot_reason, flush=True)
+    if publish:
         uploader.publish_short(
             video_path=final_path,
             title=getattr(args, "title", raw_output_name),
@@ -484,7 +491,8 @@ def cmd_render_cloud_job(args):
             duration=clip_duration,
         )
     else:
-        print("ℹ️ YouTube upload disabled (--no-upload). Artifact saved only.")
+        if not slot_reason:
+            print("ℹ️ YouTube upload disabled (--no-upload). Artifact saved only.")
         uploader.record_upload(
             video_file=final_path,
             title=getattr(args, "title", raw_output_name),
@@ -495,6 +503,17 @@ def cmd_render_cloud_job(args):
             published=False,
             duration=clip_duration,
         )
+        if slot_reason:
+            raise SlotMissedError(slot_reason)
+
+
+class SlotMissedError(RuntimeError):
+    """The Short rendered but its daily publish slot could not be used; it was kept unpublished."""
+
+
+def _slot_wait_enabled() -> bool:
+    """SLOT_WAIT is set by the workflow for scheduled runs only (manual and forced runs publish at once)."""
+    return os.environ.get("SLOT_WAIT", "").strip().lower() in {"1", "true", "yes"}
 
 
 def _select_verified_cutscene(candidate, fetcher, analyzer, crawler, cookies_path=None, proxy=None):
@@ -662,7 +681,7 @@ def cmd_daily_job(args):
     """Autonomous 24-hour cloud runner entrypoint."""
     from core.preflight_gate import check_preflight_gate
     if not check_preflight_gate() and not getattr(args, "force", False):
-        print("⏸️ 24h pre-flight gate not satisfied. Exiting daily job.")
+        print("⏸️ Pre-flight spacing gate not satisfied (one upload per ET day, >= 20h apart). Exiting daily job.")
         sys.exit(0)
 
     crawler = WalkthroughCrawler()
@@ -686,7 +705,16 @@ def cmd_daily_job(args):
     blocked_in_a_row = 0
     max_blocked = int(os.environ.get("MAX_BLOCKED_CANDIDATES", "2") or 2)
     deadline_min = int(os.environ.get("JOB_DEADLINE_MINUTES", "32") or 32)
-    deadline = time.monotonic() + deadline_min * 60
+    budget_s = deadline_min * 60
+    if getattr(args, "upload", False) and _slot_wait_enabled():
+        # Stop searching early enough that a render can still publish inside the slot window.
+        from core import publish_slot
+        slot_left = publish_slot.render_deadline_seconds()
+        if slot_left is not None and slot_left < budget_s:
+            budget_s = max(slot_left, 0)
+            deadline_min = max(int(budget_s // 60), 0)
+            print(f"🕛 Search budget capped to {deadline_min} min so the Short can publish in today's slot.", flush=True)
+    deadline = time.monotonic() + budget_s
 
     for g_key in target_game_keys:
         candidates = crawler.list_candidates(
@@ -744,6 +772,9 @@ def cmd_daily_job(args):
                 rendered_successfully = True
                 _clear_block_state()
                 break
+            except SlotMissedError as e:
+                _gh_error(f"Rendered, but not published: {e}. The Short is kept as an artifact.")
+                sys.exit(1)
             except YouTubeBlockedError as e:
                 blocked_in_a_row += 1
                 print(f"🚫 YouTube blocked the download for '{candidate['title']}': {e}")
@@ -836,7 +867,7 @@ def main():
     # daily-job (autonomous 24-hour pipeline)
     p_daily = subparsers.add_parser("daily-job", help="Autonomous 24-hour walkthrough cutscene clipper")
     p_daily.add_argument("--game", help="Optional game override (default: auto-rotate catalog)")
-    p_daily.add_argument("--force", action="store_true", help="Bypass 24h pre-flight gate check")
+    p_daily.add_argument("--force", action="store_true", help="Bypass the pre-flight spacing gate and slot wait")
     p_daily.add_argument("--upload", action="store_true", default=True, help="Upload rendered Short to YouTube (default: True)")
     p_daily.add_argument("--no-upload", dest="upload", action="store_false", help="Skip YouTube upload")
     p_daily.add_argument("--cookies", help="Path to cookies.txt")
