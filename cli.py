@@ -512,7 +512,8 @@ class SlotMissedError(RuntimeError):
 
 
 def _slot_wait_enabled() -> bool:
-    """SLOT_WAIT is set by the workflow for scheduled runs only (manual and forced runs publish at once)."""
+    """SLOT_WAIT is set by the workflow for slot runs only: scheduled runs and workflow_dispatch with
+    slot_run=true. Other manual and forced runs publish at once."""
     return os.environ.get("SLOT_WAIT", "").strip().lower() in {"1", "true", "yes"}
 
 

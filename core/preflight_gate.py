@@ -13,7 +13,9 @@ Uses CandleGate to evaluate upload readiness cleanly with ZERO runner sleeping:
     blocks if the latest Short crossed >= 2k views in 24h or >= 2.5k views/hr velocity.
   - Fail-open on missing history / unconfigured credentials so initial runs proceed.
 
-Manual workflow_dispatch runs set PREFLIGHT_BYPASS to always proceed.
+Slot runs (scheduled, or workflow_dispatch with slot_run=true) get the full gate. A slot run
+that arrives up to 3h before the slot waits here until the run window opens (wait_for_run_window).
+Other manual workflow_dispatch runs set PREFLIGHT_BYPASS to always proceed.
 Exit code is always 0; `proceed` and `next_cron` are exported via GITHUB_OUTPUT.
 """
 
@@ -250,11 +252,53 @@ def _recent_download_block(now: Optional[datetime] = None) -> Optional[str]:
     return None
 
 
+def _env_true(name: str, default: str = "") -> bool:
+    return (os.environ.get(name, default) or default).strip().lower() in {"1", "true", "yes"}
+
+
+def wait_for_run_window(
+    history_path=DEFAULT_HISTORY,
+    now_fn=lambda: datetime.now(timezone.utc),
+    sleep_fn=None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Early slot run: when the run window before today's slot opens within
+    SLOT_EARLY_WAIT_MAX_MINUTES, sleep until it opens instead of skipping.
+    Before waiting, the spacing/history rules are checked as of the window opening, so a run
+    that could not proceed anyway (already published today, < 20h) skips at once.
+    Returns a skip result in that case, otherwise None (caller then runs the normal decide()).
+    """
+    import time as _time
+    sleep_fn = sleep_fn or _time.sleep
+    now = now_fn()
+    wait_s = publish_slot.early_wait_seconds(now)
+    if wait_s <= 0:
+        return None
+    opens = now + timedelta(seconds=wait_s)
+    pre = decide(history_path=history_path, now=opens, youtube_client=None)
+    if not pre.get("proceed"):
+        return pre
+    slot = publish_slot.slot_for(opens)
+    print(
+        f"⏳ Early slot run: waiting {wait_s / 60:.1f} min for the run window to open at "
+        f"{opens.astimezone(publish_slot.ET):%H:%M %Z} (slot {slot.astimezone(publish_slot.ET):%H:%M %Z}).",
+        flush=True,
+    )
+    while True:
+        now = now_fn()
+        left = (opens - now).total_seconds()
+        if left <= 0:
+            break
+        sleep_fn(min(left, 300.0))
+    return None
+
+
 def main() -> int:
+    slot_run = _env_true("SLOT_RUN")
     bypass = (
         os.environ.get("PREFLIGHT_BYPASS", "").strip().lower() in {"1", "true", "yes"}
         or "--bypass" in sys.argv
-    )
+    ) and not slot_run  # a slot run is never a bypassed/forced run
 
     if bypass:
         result = {
@@ -267,14 +311,20 @@ def main() -> int:
             "reason": "PREFLIGHT_BYPASS set (manual dispatch) — spacing gate bypassed",
         }
     else:
+        early = None
+        if slot_run and _env_true("SLOT_EARLY_WAIT", "true"):
+            try:
+                early = wait_for_run_window()
+            except Exception as exc:
+                print(f"⚠️ Early-wait check failed ({exc}); evaluating the gate now.")
         yt_client = None
-        if build_youtube_client is not None:
+        if early is None and build_youtube_client is not None:
             try:
                 yt_client = build_youtube_client()
             except Exception as exc:
                 print(f"⚠️ Skipping live Layer 1/2 check ({exc}); evaluating Layer 0 history only.")
         try:
-            result = decide(youtube_client=yt_client)
+            result = early if early is not None else decide(youtube_client=yt_client)
         except Exception as exc:
             result = {
                 "proceed": True,

@@ -14,10 +14,15 @@ reporter and the clipper's wait-before-upload):
   * the clipper renders first, then waits until the slot, and publishes only
     while now <= slot + SLOT_TOLERANCE_MINUTES.
 
-The workflow cron is a fixed half-hourly '7,37 * * * *'; nothing here rewrites it.
+The workflow cron is a fixed half-hourly '7,37 * * * *' plus EXTRA_CRON (odd minutes in the
+2-3 hours before the slot under both EST and EDT, because GitHub drops scheduled runs);
+nothing here rewrites it. A slot run (scheduled, or workflow_dispatch with slot_run=true)
+that starts up to SLOT_EARLY_WAIT_MAX_MINUTES before the run window opens (i.e. up to 3h
+before the slot) waits in the pre-flight gate for the window instead of skipping.
 """
 
 import json
+import math
 import os
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -28,6 +33,8 @@ from zoneinfo import ZoneInfo
 
 ET = ZoneInfo("America/New_York")
 WORKFLOW_CRON = "7,37 * * * *"
+# Extra fires 2-3h before the slot: 13:xx UTC (EDT) and 14:xx UTC (EST), never :00/:30.
+EXTRA_CRON = "11,23,41,53 13,14 * * *"
 MIN_GAP_HOURS = 20.0
 
 
@@ -64,6 +71,28 @@ def earliest_lead_minutes() -> int:
 def latest_lead_minutes() -> int:
     """A run starting later than this many minutes before the slot is skipped (too little time to render)."""
     return _env_int("SLOT_LATEST_LEAD_MINUTES", 10)
+
+
+def early_wait_max_minutes() -> int:
+    """How long a slot run that arrives before the run window may wait in the gate for it to open.
+    125 = 180 - 55: a run starting up to 3h before the slot waits; earlier ones skip.
+    The pre-flight gate job's timeout-minutes (140) must stay above this."""
+    return max(_env_int("SLOT_EARLY_WAIT_MAX_MINUTES", 125), 0)
+
+
+def early_wait_seconds(now: datetime) -> int:
+    """
+    Seconds an early slot run should wait for today's run window to open.
+    0 when the window is already open/closed, or opens more than early_wait_max_minutes away.
+    """
+    now = _utc(now)
+    opens = slot_for(now) - timedelta(minutes=earliest_lead_minutes())
+    if now >= opens:
+        return 0
+    left = (opens - now).total_seconds()
+    if left > early_wait_max_minutes() * 60:
+        return 0
+    return int(math.ceil(left))
 
 
 def _utc(dt: datetime) -> datetime:
