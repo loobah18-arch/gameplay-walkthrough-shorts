@@ -25,11 +25,40 @@ def _resolve_oauth_env() -> Dict[str, Optional[str]]:
     app_block = creds_data.get("installed") or creds_data.get("web") or {}
     client_id = app_block.get("client_id") or client_id_env
     client_secret_val = app_block.get("client_secret") or client_secret
+    stored = _stored_refresh_token()
+    if stored:
+        refresh_token = stored
     return {
         "client_id": client_id,
         "client_secret": client_secret_val,
         "refresh_token": refresh_token,
     }
+
+
+TOKEN_ENC_PATH = os.path.join(ROOT_DIR, "analytics", "token.enc")
+
+
+def _stored_refresh_token(path: str = TOKEN_ENC_PATH) -> str:
+    """
+    Refresh token saved by yt_analytics_auth.yml (exchange mode): AES-256 encrypted with the
+    OAuth client secret, so it is useless without that secret. It is the newest sign-in
+    (upload + readonly + analytics scopes), so it is preferred over the YOUTUBE_REFRESH_TOKEN
+    secret, which the user cannot update from a phone. Returns '' when absent or undecryptable.
+    """
+    raw_secret = os.environ.get("YOUTUBE_CLIENT_SECRET") or os.environ.get("CLIENT_SECRET") or ""
+    if not raw_secret or not os.path.exists(path):
+        return ""
+    import subprocess
+    try:
+        p = subprocess.run(
+            ["openssl", "enc", "-d", "-aes-256-cbc", "-pbkdf2", "-iter", "200000", "-a",
+             "-pass", "env:_YT_TOKEN_PASS", "-in", path],
+            capture_output=True, timeout=20, env={**os.environ, "_YT_TOKEN_PASS": raw_secret},
+        )
+        tok = p.stdout.decode().strip() if p.returncode == 0 else ""
+        return tok if tok.startswith("1//") or len(tok) > 30 else ""
+    except Exception:
+        return ""
 
 
 def build_youtube_client():
