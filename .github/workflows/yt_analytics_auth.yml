@@ -1,0 +1,112 @@
+name: YouTube Analytics access (one-time)
+
+# Step 1 (mode=link): makes the Google sign-in link (uploaded as artifact "auth-link").
+# Step 2 (mode=exchange): paste the address your browser ended on (http://localhost:8080/?code=...)
+#   into redirect_url. The one-time code is swapped for a refresh token that is stored
+#   ENCRYPTED with the OAuth client secret in analytics/token.enc (useless without that secret).
+#   Upload tokens/secrets are NOT changed.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "link or exchange"
+        type: choice
+        options: [link, exchange]
+        default: link
+      redirect_url:
+        description: "exchange only: the full address your browser ended on after approving"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: yt-analytics-auth
+  cancel-in-progress: false
+
+jobs:
+  auth:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CID: ${{ secrets.YOUTUBE_CLIENT_ID || secrets.CLIENT_ID }}
+      CSEC: ${{ secrets.YOUTUBE_CLIENT_SECRET || secrets.CLIENT_SECRET }}
+      MODE: ${{ inputs.mode }}
+      REDIRECT_IN: ${{ inputs.redirect_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Link
+        if: inputs.mode == 'link'
+        run: |
+          python3 - <<'PY'
+          import os, urllib.parse
+          scopes = ["https://www.googleapis.com/auth/youtube.upload",
+                    "https://www.googleapis.com/auth/youtube.readonly",
+                    "https://www.googleapis.com/auth/yt-analytics.readonly"]
+          q = {"client_id": os.environ["CID"].strip(), "redirect_uri": "http://localhost:8080/",
+               "response_type": "code", "scope": " ".join(scopes), "access_type": "offline",
+               "prompt": "consent select_account"}
+          os.makedirs("out", exist_ok=True)
+          open("out/link.txt", "w").write("https://accounts.google.com/o/oauth2/v2/auth?" + urllib.parse.urlencode(q) + "\n")
+          print("link written to artifact auth-link")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: inputs.mode == 'link'
+        with:
+          name: auth-link
+          path: out/link.txt
+          retention-days: 1
+      - name: Exchange code and verify
+        if: inputs.mode == 'exchange'
+        run: |
+          python3 - <<'PY'
+          import os, json, sys, urllib.parse, urllib.request, subprocess, datetime
+          raw = os.environ.get("REDIRECT_IN", "").strip()
+          code = urllib.parse.parse_qs(urllib.parse.urlparse(raw).query).get("code", [raw])[0]
+          if not code:
+              sys.exit("no code given")
+          def post(url, data):
+              req = urllib.request.Request(url, data=urllib.parse.urlencode(data).encode(), method="POST")
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as r: return json.load(r)
+              except urllib.error.HTTPError as e:
+                  sys.exit(f"token exchange failed: {e.code} {e.read().decode()[:300]}")
+          tok = post("https://oauth2.googleapis.com/token", {"client_id": os.environ["CID"].strip(),
+                     "client_secret": os.environ["CSEC"].strip(), "code": code,
+                     "grant_type": "authorization_code", "redirect_uri": "http://localhost:8080/"})
+          rt, at, scope = tok.get("refresh_token"), tok.get("access_token"), tok.get("scope", "")
+          if not rt:
+              sys.exit("no refresh_token returned (remove the app in Google Account > Security > Third-party access, then redo)")
+          def get(url):
+              req = urllib.request.Request(url, headers={"Authorization": f"Bearer {at}"})
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as r: return json.load(r), None
+              except urllib.error.HTTPError as e:
+                  return None, f"{e.code} {e.read().decode()[:300]}"
+          ch, err = get("https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true")
+          title = (ch or {}).get("items", [{}])[0].get("snippet", {}).get("title", "?") if ch else f"error {err}"
+          end = datetime.date.today(); start = end - datetime.timedelta(days=28)
+          an, aerr = get("https://youtubeanalytics.googleapis.com/v2/reports?" + urllib.parse.urlencode(
+              {"ids": "channel==MINE", "startDate": start.isoformat(), "endDate": end.isoformat(),
+               "metrics": "views,estimatedMinutesWatched,averageViewPercentage"}))
+          os.makedirs("analytics", exist_ok=True)
+          p = subprocess.run(["openssl", "enc", "-aes-256-cbc", "-pbkdf2", "-iter", "200000", "-salt", "-a",
+                              "-pass", "env:CSEC", "-out", "analytics/token.enc"], input=rt.encode())
+          if p.returncode: sys.exit("encrypt failed")
+          json.dump({"channel_title": title, "scopes": scope.split(), "stored_at": datetime.datetime.utcnow().isoformat() + "Z",
+                     "analytics_test": "ok" if an else f"failed: {aerr}",
+                     "analytics_28d": (an or {}).get("rows")}, open("analytics/status.json", "w"), indent=2)
+          summary = f"Channel: {title}\nAnalytics test: {'ok ' + str((an or {}).get('rows')) if an else 'FAILED ' + str(aerr)}\nScopes: {scope}\n"
+          open(os.environ["GITHUB_STEP_SUMMARY"], "a").write(summary); print(summary)
+          PY
+      - name: Commit encrypted token
+        if: inputs.mode == 'exchange'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add analytics/token.enc analytics/status.json
+          git commit -m "analytics: store encrypted YouTube Analytics token" || exit 0
+          for i in 1 2 3; do git pull --rebase -X theirs && git push && exit 0; sleep 5; done
+          exit 1
