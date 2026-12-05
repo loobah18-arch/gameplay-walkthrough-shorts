@@ -1,11 +1,11 @@
 {
   "channel_title": "YT ABHINAV",
   "scopes": [
+    "https://www.googleapis.com/auth/yt-analytics.readonly",
     "https://www.googleapis.com/auth/youtube.readonly",
-    "https://www.googleapis.com/auth/youtube.upload",
-    "https://www.googleapis.com/auth/yt-analytics.readonly"
+    "https://www.googleapis.com/auth/youtube.upload"
   ],
-  "stored_at": "2026-12-05T07:16:09.627291Z",
+  "stored_at": "2026-12-05T09:12:12.140515Z",
   "analytics_test": "failed: 403 {\n  \"error\": {\n    \"code\": 403,\n    \"message\": \"YouTube Analytics API has not been used in project 674547486844 before or it is disabled. Enable it by visiting https://console.developers.google.com/apis/api/youtubeanalytics.googleapis.com/overview?project=674547486844 then retry. If you enabled this",
   "analytics_28d": null
 }
