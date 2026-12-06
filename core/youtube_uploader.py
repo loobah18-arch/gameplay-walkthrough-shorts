@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Dict, Any, Optional, List
 
 from config.settings import ROOT_DIR
+from core.seo_optimizer import build_seo_metadata
 
 UPLOAD_HISTORY_PATH = os.path.join(ROOT_DIR, "upload_history.json")
 
@@ -146,10 +147,23 @@ class YouTubeUploader:
         top_question: str = "",
         duration: float = 0.0,
         privacy_status: str = "public",
+        transcript: str = "",
     ) -> Dict[str, Any]:
         """
         Uploads Short to YouTube if credentials exist, or saves clean metadata artifact.
         """
+        history = self.load_history()
+        seo = build_seo_metadata(
+            title=title,
+            game_name=game_name,
+            source_video_id=source_video_id,
+            cutscene_title=cutscene_title,
+            top_question=top_question,
+            transcript=transcript,
+            history_records=history,
+        )
+        seo_title = seo["title"]
+
         oauth = _resolve_oauth_env()
         if not (oauth["client_id"] and oauth["client_secret"] and oauth["refresh_token"]):
             print("\n=======================================================")
@@ -162,7 +176,7 @@ class YouTubeUploader:
             print("=======================================================\n")
             return self.record_upload(
                 video_file=video_path,
-                title=title,
+                title=seo_title,
                 game_name=game_name,
                 source_video_id=source_video_id,
                 cutscene_title=cutscene_title,
@@ -171,7 +185,8 @@ class YouTubeUploader:
                 duration=duration,
             )
 
-        print(f"🚀 Publishing Short to YouTube: '{title}'...")
+        print(f"🚀 Publishing Short to YouTube: '{seo_title}'...")
+        print(f"🔎 SEO Tags ({len(seo['tags'])}): {', '.join(seo['tags'][:8])}...")
         # Authenticated upload logic using google-api-python-client
         try:
             from googleapiclient.http import MediaFileUpload
@@ -180,21 +195,14 @@ class YouTubeUploader:
             if youtube is None:
                 raise RuntimeError("Missing YouTube OAuth client credentials")
 
-            # Algorithm-safe description with credit and high-CTR hashtags
-            clean_game = re.sub(r"[^A-Za-z0-9]+", "", game_name).lower()
-            description = (
-                f"{title}\n\n"
-                f"Game: {game_name}\n"
-                f"Source cutscene: https://www.youtube.com/watch?v={source_video_id}\n\n"
-                f"#shorts #{clean_game} #gaming #cutscene #cinematic"
-            )
-
             body = {
                 "snippet": {
-                    "title": title[:100],
-                    "description": description,
-                    "tags": ["shorts", clean_game, "gaming", "cutscene", "gameplay", "walkthrough"],
+                    "title": seo_title,
+                    "description": seo["description"],
+                    "tags": seo["tags"],
                     "categoryId": "20",  # Gaming
+                    "defaultLanguage": "en",
+                    "defaultAudioLanguage": "en",
                 },
                 "status": {
                     "privacyStatus": privacy_status,
@@ -210,7 +218,7 @@ class YouTubeUploader:
 
             return self.record_upload(
                 video_file=video_path,
-                title=title,
+                title=seo_title,
                 game_name=game_name,
                 source_video_id=source_video_id,
                 cutscene_title=cutscene_title,
@@ -223,7 +231,7 @@ class YouTubeUploader:
             print(f"⚠️ YouTube upload error ({e}). Saving artifact safely without publishing.")
             return self.record_upload(
                 video_file=video_path,
-                title=title,
+                title=seo_title,
                 game_name=game_name,
                 source_video_id=source_video_id,
                 cutscene_title=cutscene_title,

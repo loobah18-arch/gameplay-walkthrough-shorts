@@ -431,9 +431,9 @@ def cmd_render_cloud_job(args):
         )
 
     # Hook written from what is actually said/shown in this clip (after it passed every check).
+    transcript = " ".join(str(w.get("w", "")) for w in words_to_burn)
     if not top_question:
         from core.hook_writer import write_hook
-        transcript = " ".join(str(w.get("w", "")) for w in words_to_burn)
         scene_name = os.path.splitext(raw_output_name)[0].replace("_", " ")
         top_question = write_hook(game_name, scene_name, transcript, clip_class)
     if not top_question:
@@ -473,6 +473,20 @@ def cmd_render_cloud_job(args):
 
     # 5. Persist to upload history and publish only when --upload is enabled
     uploader = YouTubeUploader()
+    from core.seo_optimizer import build_seo_metadata
+    raw_title = getattr(args, "title", raw_output_name)
+    seo_preview = build_seo_metadata(
+        title=raw_title,
+        game_name=game_name,
+        source_video_id=vid_key,
+        cutscene_title=raw_output_name,
+        top_question=top_question or "",
+        transcript=transcript,
+        history_records=uploader.load_history(),
+    )
+    print(f"🔎 SEO Title: {seo_preview['title']}")
+    print(f"🏷️ SEO Hashtags: {' '.join(seo_preview['hashtags'])}")
+
     publish = bool(getattr(args, "upload", False))
     slot_reason = ""
     if publish and _slot_wait_enabled():
@@ -483,19 +497,20 @@ def cmd_render_cloud_job(args):
     if publish:
         uploader.publish_short(
             video_path=final_path,
-            title=getattr(args, "title", raw_output_name),
+            title=raw_title,
             game_name=game_name,
             source_video_id=vid_key,
             cutscene_title=raw_output_name,
             top_question=top_question or "",
             duration=clip_duration,
+            transcript=transcript,
         )
     else:
         if not slot_reason:
             print("ℹ️ YouTube upload disabled (--no-upload). Artifact saved only.")
         uploader.record_upload(
             video_file=final_path,
-            title=getattr(args, "title", raw_output_name),
+            title=seo_preview["title"],
             game_name=game_name,
             source_video_id=vid_key,
             cutscene_title=raw_output_name,
@@ -613,7 +628,8 @@ def _select_verified_cutscene(candidate, fetcher, analyzer, crawler, cookies_pat
             heatmap, 60.0, max(60.0, duration - 120.0), target_duration=55.0, min_peak=0.5
         )
         if hw and hw["duration"] >= 25:
-            scene_title = candidate["title"]
+            from core.seo_optimizer import clean_scene_title
+            scene_title = clean_scene_title(candidate["title"], game_name) or "Climax Cutscene"
             if not crawler.is_previously_clipped(vid_id, scene_title):
                 print(f"🔥 Selected most-replayed moment: {hw['start']}s -> {hw['end']}s (heat={hw['heat']})")
                 return {"start": hw["start"], "end": hw["end"], "scene_title": scene_title}
