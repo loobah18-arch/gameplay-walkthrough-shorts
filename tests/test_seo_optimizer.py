@@ -77,6 +77,15 @@ class TestSEOOptimizer(unittest.TestCase):
         )
         self.assertNotEqual(first["title"], second["title"])
 
+        third = build_seo_metadata(
+            title="Climax Cutscene | Grand Theft Auto V",
+            game_name="Grand Theft Auto V",
+            cutscene_title="Climax Cutscene",
+            top_question="",
+            history_records=[{"title": "Unforgettable Story Cutscene | Grand Theft Auto V #Shorts"}],
+        )
+        self.assertNotEqual(third["title"], "Unforgettable Story Cutscene | Grand Theft Auto V #Shorts")
+
 
 if __name__ == "__main__":
     unittest.main()

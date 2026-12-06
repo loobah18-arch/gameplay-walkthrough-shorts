@@ -60,6 +60,24 @@ def parse_timestamp_arg(raw: str) -> float:
     return val
 
 
+def _resolve_scene_title(
+    explicit_scene: Optional[str], raw_title: Optional[str], raw_output_name: str
+) -> str:
+    """Prefers full untruncated scene title over filename slug before SEO/hook generation."""
+    s = (explicit_scene or "").strip()
+    if s:
+        return s
+    t = (raw_title or "").strip()
+    if "|" in t:
+        prefix = t.split("|", 1)[0].strip()
+        if prefix:
+            return prefix
+    if t:
+        return t
+    stem = re.sub(r"_(?:letterbox|square)\.mp4$", "", raw_output_name or "", flags=re.I)
+    return os.path.splitext(stem)[0].replace("_", " ").strip()
+
+
 def _extract_video_key(video_url: str) -> str:
     """Extracts deterministic short video identifier for cache/staging isolation."""
     m = re.search(r"(?:v=|youtu\.be/|shorts/)([A-Za-z0-9_-]{6,15})", video_url or "")
@@ -432,14 +450,15 @@ def cmd_render_cloud_job(args):
 
     # Hook written from what is actually said/shown in this clip (after it passed every check).
     transcript = " ".join(str(w.get("w", "")) for w in words_to_burn)
+    raw_title = getattr(args, "title", None) or raw_output_name
+    scene_name = _resolve_scene_title(getattr(args, "scene_title", None), getattr(args, "title", None), raw_output_name)
     if not top_question:
         from core.hook_writer import write_hook
-        scene_name = os.path.splitext(raw_output_name)[0].replace("_", " ")
         top_question = write_hook(game_name, scene_name, transcript, clip_class)
     if not top_question:
         qm = QuestionManager()
         game_slug = re.sub(r"[^a-zA-Z0-9]+", "_", game_name.lower())
-        top_question = qm.generate_question(game_key=game_slug, game_name=game_name, cutscene_title=raw_output_name)
+        top_question = qm.generate_question(game_key=game_slug, game_name=game_name, cutscene_title=scene_name)
     print(f"💡 Top Engaging Question: \"{top_question}\"")
 
     if words_to_burn or top_question:
@@ -474,12 +493,11 @@ def cmd_render_cloud_job(args):
     # 5. Persist to upload history and publish only when --upload is enabled
     uploader = YouTubeUploader()
     from core.seo_optimizer import build_seo_metadata
-    raw_title = getattr(args, "title", raw_output_name)
     seo_preview = build_seo_metadata(
         title=raw_title,
         game_name=game_name,
         source_video_id=vid_key,
-        cutscene_title=raw_output_name,
+        cutscene_title=scene_name,
         top_question=top_question or "",
         transcript=transcript,
         history_records=uploader.load_history(),
@@ -500,7 +518,7 @@ def cmd_render_cloud_job(args):
             title=raw_title,
             game_name=game_name,
             source_video_id=vid_key,
-            cutscene_title=raw_output_name,
+            cutscene_title=scene_name,
             top_question=top_question or "",
             duration=clip_duration,
             transcript=transcript,
@@ -513,7 +531,7 @@ def cmd_render_cloud_job(args):
             title=seo_preview["title"],
             game_name=game_name,
             source_video_id=vid_key,
-            cutscene_title=raw_output_name,
+            cutscene_title=scene_name,
             top_question=top_question or "",
             published=False,
             duration=clip_duration,
@@ -780,6 +798,7 @@ def cmd_daily_job(args):
                 output=f"{re.sub(r'[^A-Za-z0-9]+', '_', scene_title)[:40]}_letterbox.mp4",
                 top_question=top_question,
                 game=game_name,
+                scene_title=scene_title,
                 title=f"{scene_title} | {game_name}",
                 upload=getattr(args, "upload", False),
             )
@@ -872,6 +891,7 @@ def main():
     p_cloud.add_argument("--top-question", help="AniDoc-style top engaging question header")
     p_cloud.add_argument("--game", default="Epic Game Cutscene", help="Game Name")
     p_cloud.add_argument("--title", help="Cutscene Short title")
+    p_cloud.add_argument("--scene-title", dest="scene_title", help="Untruncated cutscene chapter or scene title")
     p_cloud.add_argument("--cookies", help="Path to cookies.txt")
     p_cloud.add_argument("--proxy", help="HTTP/HTTPS/SOCKS5 proxy URL")
     p_cloud.add_argument("--po-token", help="YouTube PO Token")

@@ -93,6 +93,13 @@ class TestCLI(unittest.TestCase):
         }
         self.assertIsNone(cli._select_verified_cutscene(valid_cand, fetcher_age, analyzer, crawler))
 
+    def test_resolve_scene_title_avoids_40_char_filename_truncation(self):
+        long_chapter = "Connor Confronts Hank on the Rooftop Under Rain"
+        short_out = "Connor_Confronts_Hank_on_the_Rooftop_Und_letterbox.mp4"
+        self.assertEqual(cli._resolve_scene_title(long_chapter, f"{long_chapter} | Detroit: Become Human", short_out), long_chapter)
+        self.assertEqual(cli._resolve_scene_title(None, f"{long_chapter} | Detroit: Become Human", short_out), long_chapter)
+        self.assertEqual(cli._resolve_scene_title(None, None, "Climax_Cutscene_letterbox.mp4"), "Climax Cutscene")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -252,7 +252,7 @@ def build_seo_metadata(
     elif hook_title:
         lead = hook_title
         if matched_chars and not any(c.lower() in lead.lower() for c in matched_chars):
-            if len(f"{matched_chars[0]} — {lead}") <= 46:
+            if len(f"{matched_chars[0]}: {lead}") <= 46:
                 lead = f"{matched_chars[0]}: {lead}"
     elif matched_chars:
         lead = f"{matched_chars[0]}'s Intense Confrontation"
@@ -261,8 +261,18 @@ def build_seo_metadata(
 
     seo_title = _fit_short_title(lead, game_name, short_name)
     used_titles = {str(r.get("title") or "").lower() for r in (history_records or []) if isinstance(r, dict)}
-    if seo_title.lower() in used_titles and hook_title and hook_title.lower() not in seo_title.lower():
-        seo_title = _fit_short_title(hook_title, game_name, short_name)
+    if seo_title.lower() in used_titles:
+        candidates = []
+        if hook_title and hook_title.lower() not in seo_title.lower():
+            candidates.append(hook_title)
+        if matched_chars and matched_chars[0].lower() not in lead.lower():
+            candidates.append(f"{matched_chars[0]}: {hook_title or lead}")
+        candidates.extend([f"{lead} Scene", f"{lead} Moment", f"{short_name} Iconic Moment"])
+        for alt in candidates:
+            trial = _fit_short_title(alt, game_name, short_name)
+            if trial.lower() not in used_titles:
+                seo_title = trial
+                break
 
     # 2. Search-rich, human-readable description (strong first 150 chars, zero spam)
     char_phrase = f" featuring {' & '.join(matched_chars[:2])}" if matched_chars else ""
