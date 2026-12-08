@@ -134,18 +134,45 @@ jobs:
       - name: 🍪 Decode YouTube Cookies
         env:
           YOUTUBE_COOKIES: ${{ secrets.YOUTUBE_COOKIES }}
+          # Optional second login; when the primary set is expired, this one is used instead.
+          YOUTUBE_COOKIES_2: ${{ secrets.YOUTUBE_COOKIES_2 }}
         run: |
           set -euo pipefail
           python3 -c "
           import os
           from core.cookie_manager import CookieManager
-          raw = os.environ.get('YOUTUBE_COOKIES', '').strip()
-          if raw:
-              CookieManager.export_cookie_file(raw, 'youtube_cookies.txt')
-              info = CookieManager.validate_cookies_content(CookieManager.decode_cookie_data(raw))
-              print(f'🍪 Exported youtube_cookies.txt (valid={info[\"valid\"]}, expired={info[\"expired_count\"]})')
-          else:
+
+          candidates = [('primary', os.environ.get('YOUTUBE_COOKIES', '')),
+                        ('backup',  os.environ.get('YOUTUBE_COOKIES_2', ''))]
+          candidates = [(name, raw.strip()) for name, raw in candidates if raw.strip()]
+
+          if not candidates:
               print('⚠️ No YOUTUBE_COOKIES secret configured. Will attempt download via public client.')
+              raise SystemExit(0)
+
+          chosen = None
+          for name, raw in candidates:
+              try:
+                  info = CookieManager.validate_cookies_content(CookieManager.decode_cookie_data(raw))
+              except Exception as exc:
+                  print(f'⚠️ {name} cookies could not be parsed ({exc}); skipping.')
+                  continue
+              print(f'🍪 {name} cookies: valid={info[\"valid\"]}, expired={info[\"expired_count\"]}')
+              if info['valid'] and info['expired_count'] == 0:
+                  chosen = (name, raw)
+                  break
+              if chosen is None:
+                  chosen = (name, raw)  # best effort if nothing is clean
+
+          if chosen is None:
+              print('⚠️ No usable cookies; relying on public/mobile clients.')
+              raise SystemExit(0)
+
+          name, raw = chosen
+          CookieManager.export_cookie_file(raw, 'youtube_cookies.txt')
+          print(f'✅ Exported youtube_cookies.txt from {name} cookies.')
+          if name != 'primary':
+              print('::warning title=Using backup YouTube cookies::The primary cookie set is invalid or expired; the backup set is being used. Refresh YOUTUBE_COOKIES when you can.')
           "
 
       - name: 🎬 Render Walkthrough Short

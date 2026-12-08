@@ -62,6 +62,7 @@ Long gameplay walkthroughs and 4K cutscenes often trigger YouTube bot detection 
    - Click **New repository secret**.
    - **Name**: `YOUTUBE_COOKIES`
    - **Value**: Paste the raw contents of `cookies.txt` (or base64 encode it: `base64 -w 0 cookies.txt`).
+6. Optional: add a second login as `YOUTUBE_COOKIES_2` (same steps). Cookies expire after weeks, so the workflows use the primary set when it is valid and automatically fall back to the backup when it is missing or expired.
 
 ---
 
