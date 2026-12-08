@@ -176,6 +176,22 @@ class TestSlotTimes(unittest.TestCase):
             self.assertFalse(ok)
             self.assertIn("ET day", why)
 
+    def test_has_published_today_uses_et_date_and_ignores_unpublished(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hist = write_hist(tmp, utc(2026, 12, 8, 17, 0))
+            # 18:00 UTC = 13:00 ET on Dec 8 -> published today.
+            self.assertTrue(publish_slot.has_published_today(hist, now=utc(2026, 12, 8, 18, 0)))
+            # 03:00 UTC Dec 9 = 22:00 ET Dec 8 -> still today in ET.
+            self.assertTrue(publish_slot.has_published_today(hist, now=utc(2026, 12, 9, 3, 0)))
+            # 05:00 UTC Dec 9 = 00:00 ET Dec 9 -> no longer today.
+            self.assertFalse(publish_slot.has_published_today(hist, now=utc(2026, 12, 9, 5, 0)))
+            # An unpublished render must not count as the day's upload.
+            hist.write_text(json.dumps([{
+                "timestamp": utc(2026, 12, 8, 17, 0).isoformat(),
+                "youtube_id": "", "published": False, "status": "ready_for_upload",
+            }]))
+            self.assertFalse(publish_slot.has_published_today(hist, now=utc(2026, 12, 8, 18, 0)))
+
     def test_wait_for_slot_edt_and_dst_day(self):
         with tempfile.TemporaryDirectory() as tmp:
             hist = write_hist(tmp, utc(2027, 3, 13, 17, 0))

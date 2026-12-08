@@ -203,6 +203,17 @@ def last_published_from_history(history_path) -> Optional[datetime]:
     return _parse_timestamp(raw) if rec is not None and raw else None
 
 
+def has_published_today(history_path, now: Optional[datetime] = None) -> bool:
+    """True when upload_history.json already holds a published Short for today's ET date."""
+    try:
+        last = last_published_from_history(history_path)
+    except Exception:
+        return False
+    if last is None:
+        return False
+    return et_date(last) == et_date(now or datetime.now(timezone.utc))
+
+
 def wait_for_slot(
     history_path,
     now_fn: Callable[[], datetime] = lambda: datetime.now(timezone.utc),

@@ -104,8 +104,9 @@ jobs:
     runs-on: ubuntu-latest
     # Starts up to 55 min before the 12:00 ET slot, renders (search budget 32 min, capped so
     # the render can still publish by slot+20), waits for the slot, then uploads.
-    # Worst case ~55 + 20 + upload, so 95 min leaves headroom.
-    timeout-minutes: 95
+    # When YouTube refuses the runner (cookies/bot wall) the job retries with a cooldown,
+    # so this timeout must cover several attempts (MAX_RETRY_ATTEMPTS × ~45 min).
+    timeout-minutes: 240
     env:
       TS_ENABLED: ${{ secrets.TS_OAUTH_CLIENT_ID != '' || secrets.TS_AUTHKEY != '' }}
 
@@ -311,6 +312,10 @@ jobs:
           OUTPUT_HEIGHT: ${{ vars.OUTPUT_HEIGHT || '2560' }}
           OUTRO_GUARD_SECONDS: ${{ vars.OUTRO_GUARD_SECONDS || '120' }}
           MIN_DIALOGUE_WORDS: ${{ vars.MIN_DIALOGUE_WORDS || '20' }}
+          # Same-day retries: YouTube bot-walls/rate-limits are usually temporary, so a
+          # blocked attempt is retried after a cooldown until a Short is actually published.
+          MAX_RETRY_ATTEMPTS: ${{ vars.MAX_RETRY_ATTEMPTS || '4' }}
+          RETRY_COOLDOWN_MINUTES: ${{ vars.RETRY_COOLDOWN_MINUTES || '20' }}
         run: |
           set -euo pipefail
           COOKIE_ARGS=()
@@ -338,12 +343,50 @@ jobs:
             UPLOAD_ARG=(--no-upload)
           fi
 
-          python3 cli.py daily-job \
-            "${GAME_ARG[@]}" \
-            "${FORCE_ARG[@]}" \
-            "${UPLOAD_ARG[@]}" \
-            "${COOKIE_ARGS[@]}" \
-            "${POT_ARGS[@]}"
+          MAX_ATTEMPTS="${MAX_RETRY_ATTEMPTS:-4}"
+          COOLDOWN_MIN="${RETRY_COOLDOWN_MINUTES:-20}"
+          attempt=1
+          while true; do
+            echo "▶️ Daily job attempt ${attempt}/${MAX_ATTEMPTS} (slot_wait=${SLOT_WAIT})"
+            set +e
+            python3 cli.py daily-job \
+              "${GAME_ARG[@]}" \
+              "${FORCE_ARG[@]}" \
+              "${UPLOAD_ARG[@]}" \
+              "${COOKIE_ARGS[@]}" \
+              "${POT_ARGS[@]}"
+            rc=$?
+            set -e
+
+            # Success is "a Short is live for today", not merely "the process exited 0".
+            if python3 -c "import sys; from core.publish_slot import has_published_today; sys.exit(0 if has_published_today('upload_history.json') else 1)"; then
+              echo "✅ A Short is published for today; stopping."
+              break
+            fi
+
+            if [ "${UPLOAD_ARG[0]:-}" != "--upload" ]; then
+              echo "ℹ️ Publishing is disabled; not retrying."
+              exit "$rc"
+            fi
+
+            # Exit 0 without a publish means the gate deliberately skipped (already published
+            # or < 20h spacing), not a failed upload; retrying would only burn time.
+            if [ "$rc" -eq 0 ]; then
+              echo "ℹ️ Job exited 0 without publishing (gate skip); not retrying."
+              break
+            fi
+
+            if [ "$attempt" -ge "$MAX_ATTEMPTS" ]; then
+              echo "::error title=Daily Short not uploaded::All ${MAX_ATTEMPTS} attempts failed (last exit ${rc})."
+              exit 1
+            fi
+
+            attempt=$((attempt + 1))
+            echo "⏳ Nothing published yet (exit ${rc}); retrying in ${COOLDOWN_MIN} min so YouTube's block/rate-limit can clear..."
+            sleep $((COOLDOWN_MIN * 60))
+            # Later attempts publish as soon as the Short is ready, so a late retry still lands today.
+            export SLOT_WAIT=false
+          done
 
       - name: 🔌 Stop routing through phone
         if: ${{ always() && steps.phone_route.outputs.active == 'true' }}
@@ -361,14 +404,23 @@ jobs:
           # The schedule is a fixed half-hourly gate; just report the next 12:00 ET slot.
           python3 core/schedule_updater.py || true
 
-          git add -A upload_history.json question_history.json candle_gate_state.json download_block_state.json 2>/dev/null || true
+          # Stage each state file on its own. A single `git add` aborts on the
+          # first pathspec that does not exist (download_block_state.json is only
+          # created when a download gets blocked), which previously left a
+          # published upload out of history and let the same clip be re-uploaded.
+          for f in upload_history.json question_history.json candle_gate_state.json download_block_state.json; do
+            git add -A -- "$f" 2>/dev/null || true
+          done
 
           if git diff --staged --quiet; then
             echo "No history or schedule changes to commit."
           else
             git commit -m "chore(schedule): update upload history and next exact cron [skip ci]"
             git pull --rebase origin ${{ github.ref_name }} || true
-            git push origin HEAD:${{ github.ref }} || echo "Push skipped or already up to date."
+            if ! git push origin HEAD:${{ github.ref }}; then
+              echo "::error title=History push failed::Upload history was not pushed; the next run could produce a duplicate clip."
+              exit 1
+            fi
           fi
 
       - name: 📦 Upload Generated Letterbox Short Artifact

@@ -513,7 +513,7 @@ def cmd_render_cloud_job(args):
         publish, slot_reason = publish_slot.wait_for_slot(uploader.history_path)
         print(("🕛 " if publish else "⛔ Not publishing: ") + slot_reason, flush=True)
     if publish:
-        uploader.publish_short(
+        record = uploader.publish_short(
             video_path=final_path,
             title=raw_title,
             game_name=game_name,
@@ -523,6 +523,13 @@ def cmd_render_cloud_job(args):
             duration=clip_duration,
             transcript=transcript,
         )
+        if not record.get("published"):
+            # publish_short catches upload errors and records the render unpublished; treat
+            # that as a failed attempt so the same-day retry loop tries again.
+            raise RuntimeError(
+                "YouTube upload did not complete (see the upload error above). "
+                "The render is saved as an artifact."
+            )
     else:
         if not slot_reason:
             print("ℹ️ YouTube upload disabled (--no-upload). Artifact saved only.")
