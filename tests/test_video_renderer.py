@@ -50,6 +50,27 @@ class TestVideoRenderer(unittest.TestCase):
             else:
                 os.environ["YT_PO_TOKEN"] = old_pot
 
+    def test_block_detection_matches_real_throttled_output(self):
+        # Verbatim from run 48007156769: curly apostrophe (U+2019), no 429 on this line.
+        throttled = "ERROR: [youtube] rQLEb0W7REo: Video unavailable. This content isn\u2019t available."
+        self.assertTrue(VideoRenderer.looks_blocked(throttled))
+        # ASCII apostrophe variant must match too.
+        self.assertTrue(VideoRenderer.looks_blocked("Video unavailable. This content isn't available."))
+        self.assertTrue(VideoRenderer.looks_blocked("WARNING: Unable to download webpage: HTTP Error 429: Too Many Requests"))
+        self.assertTrue(VideoRenderer.looks_blocked("ERROR: Sign in to confirm you're not a bot"))
+        self.assertTrue(VideoRenderer.looks_blocked("ERROR: HTTP Error 403: Forbidden"))
+
+    def test_block_detection_ignores_genuinely_dead_videos(self):
+        # These must not count as blocks, or two dead candidates abort the whole run.
+        self.assertFalse(VideoRenderer.looks_blocked(
+            "ERROR: [youtube] x: Video unavailable. This video has been removed by the uploader"))
+        self.assertFalse(VideoRenderer.looks_blocked(
+            "ERROR: [youtube] x: Private video. Sign in if you've been granted access to this video"))
+        self.assertFalse(VideoRenderer.looks_blocked(
+            "ERROR: [youtube] x: This video is not available in your country"))
+        self.assertFalse(VideoRenderer.looks_blocked("ERROR: ffmpeg exited with code 1"))
+        self.assertFalse(VideoRenderer.looks_blocked(""))
+
     def test_build_ffmpeg_filtergraph_square(self):
         fg = VideoRenderer.build_ffmpeg_filtergraph(
             aspect_ratio="square",

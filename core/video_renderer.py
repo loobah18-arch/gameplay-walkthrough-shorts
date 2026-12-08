@@ -190,14 +190,42 @@ class VideoRenderer:
         return None
 
     # Messages yt-dlp prints when YouTube refuses the runner's IP or the cookies.
+    # A rate-limited runner is usually answered with "Video unavailable. This content
+    # isn't available." — with a CURLY apostrophe (U+2019) — and often without any 429
+    # line at all (observed: 58 of them, the first attempt had no 429). Such attempts
+    # must count as blocks, otherwise the consecutive-block counter resets and the job
+    # hammers YouTube for minutes while already throttled.
     BLOCK_PATTERNS = (
         "sign in to confirm you",
         "only images are available for download",
         "http error 403",
         "http error 429",
         "failed to extract any player response",
-        "this content isn't available, try again later",
+        "this content isn",  # matches both ' and ’ apostrophes
+        "video unavailable",
     )
+
+    # Genuinely gone videos say so; those must not be mistaken for a block, or two dead
+    # candidates in a row would abort the whole run.
+    UNAVAILABLE_PATTERNS = (
+        "removed by the uploader",
+        "private video",
+        "has been terminated",
+        "does not exist",
+        "account associated with this video has been terminated",
+    )
+
+    @staticmethod
+    def looks_blocked(output: str) -> bool:
+        """True when yt-dlp output shows a YouTube refusal (bot check, 429/403, throttled).
+
+        Genuinely removed/private videos are excluded: they are not a runner block, and
+        counting them would abort a run that should simply move to the next candidate.
+        """
+        low = (output or "").lower()
+        if not any(pat in low for pat in VideoRenderer.BLOCK_PATTERNS):
+            return False
+        return not any(pat in low for pat in VideoRenderer.UNAVAILABLE_PATTERNS)
 
     @staticmethod
     def probe_video_height(path: str) -> int:
@@ -319,7 +347,7 @@ class VideoRenderer:
                 print(out)
             stats["attempts"] += 1
             ok = code == 0 and cls.check_file_exists(output_filepath)
-            if not ok and any(pat in out.lower() for pat in cls.BLOCK_PATTERNS):
+            if not ok and cls.looks_blocked(out):
                 stats["blocked"] += 1
             return ok
 
