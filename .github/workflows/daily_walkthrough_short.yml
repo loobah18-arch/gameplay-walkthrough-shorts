@@ -48,6 +48,7 @@ on:
 permissions:
   contents: write
   actions: write
+  issues: write
   models: read
 
 concurrency:
@@ -107,6 +108,9 @@ jobs:
     # When YouTube refuses the runner (cookies/bot wall) the job retries with a cooldown,
     # so this timeout must cover several attempts (MAX_RETRY_ATTEMPTS × ~45 min).
     timeout-minutes: 240
+    outputs:
+      # Which cookie set the run used (primary/backup/none); shown in failure alerts.
+      cookie_source: ${{ steps.cookies.outputs.source }}
     env:
       TS_ENABLED: ${{ secrets.TS_OAUTH_CLIENT_ID != '' || secrets.TS_AUTHKEY != '' }}
 
@@ -273,20 +277,53 @@ jobs:
           fi
 
       - name: 🍪 Decode YouTube Cookies
+        id: cookies
         env:
           YOUTUBE_COOKIES: ${{ secrets.YOUTUBE_COOKIES }}
+          # Optional second login. Cookies expire after weeks, so a backup set means a
+          # stale primary no longer fails the whole run.
+          YOUTUBE_COOKIES_2: ${{ secrets.YOUTUBE_COOKIES_2 }}
         run: |
           set -euo pipefail
           python3 -c "
-          import os
+          import os, sys
           from core.cookie_manager import CookieManager
-          raw = os.environ.get('YOUTUBE_COOKIES', '').strip()
-          if raw:
-              CookieManager.export_cookie_file(raw, 'youtube_cookies.txt')
-              info = CookieManager.validate_cookies_content(CookieManager.decode_cookie_data(raw))
-              print(f'🍪 Exported youtube_cookies.txt (valid={info[\"valid\"]}, expired={info[\"expired_count\"]})')
-          else:
+
+          candidates = [('primary', os.environ.get('YOUTUBE_COOKIES', '')),
+                        ('backup',  os.environ.get('YOUTUBE_COOKIES_2', ''))]
+          candidates = [(name, raw.strip()) for name, raw in candidates if raw.strip()]
+
+          if not candidates:
               print('ℹ️ No YOUTUBE_COOKIES secret configured. Will attempt download via public client.')
+              open(os.environ['GITHUB_OUTPUT'], 'a').write('source=none\n')
+              sys.exit(0)
+
+          chosen = None
+          for name, raw in candidates:
+              try:
+                  info = CookieManager.validate_cookies_content(CookieManager.decode_cookie_data(raw))
+              except Exception as exc:
+                  print(f'⚠️ {name} cookies could not be parsed ({exc}); skipping.')
+                  continue
+              print(f'🍪 {name} cookies: valid={info[\"valid\"]}, expired={info[\"expired_count\"]}')
+              if info['valid'] and info['expired_count'] == 0:
+                  chosen = (name, raw)
+                  break
+              if chosen is None:
+                  chosen = (name, raw)  # best effort if nothing is clean
+
+          if chosen is None:
+              print('⚠️ No usable cookies; relying on public/mobile clients.')
+              open(os.environ['GITHUB_OUTPUT'], 'a').write('source=none\n')
+              sys.exit(0)
+
+          name, raw = chosen
+          CookieManager.export_cookie_file(raw, 'youtube_cookies.txt')
+          print(f'✅ Exported youtube_cookies.txt from {name} cookies.')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as fh:
+              fh.write(f'source={name}\n')
+          if name != 'primary':
+              print(f'::warning title=Using backup YouTube cookies::The primary cookie set is invalid or expired; the backup set is being used. Refresh YOUTUBE_COOKIES when you can.')
           "
 
       - name: 🎬 Autonomous Cutscene Crawl, Question Hook & Letterbox Render
@@ -431,3 +468,81 @@ jobs:
           path: output/*.mp4
           retention-days: 14
           if-no-files-found: ignore
+
+  # A failed run used to fail silently at whatever hour it fired. This opens (or updates)
+  # one GitHub issue so the owner is emailed and can fix it, e.g. refresh expired cookies.
+  alert_on_failure:
+    name: 🚨 Alert on Failed Run
+    needs: [preflight_gate, daily_walkthrough_short]
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 📣 Open or update a tracking issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          GATE_RESULT: ${{ needs.preflight_gate.result }}
+          JOB_RESULT: ${{ needs.daily_walkthrough_short.result }}
+          COOKIE_SOURCE: ${{ needs.daily_walkthrough_short.outputs.cookie_source }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          BODY=$(cat <<EOF
+          The daily Short pipeline failed.
+
+          - **Run:** $RUN_URL
+          - **Trigger:** $EVENT
+          - **Pre-flight gate:** $GATE_RESULT
+          - **Clipper job:** $JOB_RESULT
+
+          **What to check, in order**
+          1. **Cookies** — if the log shows "Sign in to confirm you're not a bot" or a 403 on
+             every candidate, refresh \`YOUTUBE_COOKIES\` (or the \`YOUTUBE_COOKIES_2\` backup).
+             Export them from a logged-in browser with a "Get cookies.txt LOCALLY" extension.
+          2. **YouTube block** — a 429/403 that clears after a cooldown is temporary; the job
+             already retries. Repeated days of blocking means the runner IP is flagged.
+          3. **Nothing rendered** — the search budget ran out; check the catalog queries.
+
+          This issue is reused: the next failure comments here instead of opening another, and
+          a successful run closes it automatically.
+          EOF
+          )
+
+          EXISTING=$(gh issue list --state open --limit 1 \
+            --search 'in:title "Daily Short pipeline failed"' \
+            --json number --jq '.[0].number // empty')
+
+          if [ -n "${EXISTING:-}" ]; then
+            echo "Commenting on existing issue #$EXISTING"
+            gh issue comment "$EXISTING" --body "$BODY"
+          else
+            echo "Opening a new tracking issue"
+            gh issue create --title "🚨 Daily Short pipeline failed" --body "$BODY" \
+              || gh issue create --title "🚨 Daily Short pipeline failed" --body "$BODY" --label bug
+          fi
+
+  close_alert_on_success:
+    name: ✅ Close Alert After a Good Run
+    needs: [preflight_gate, daily_walkthrough_short]
+    if: success()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 🔕 Close the tracking issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          EXISTING=$(gh issue list --state open --limit 1 \
+            --search 'in:title "Daily Short pipeline failed"' \
+            --json number --jq '.[0].number // empty')
+          if [ -z "${EXISTING:-}" ]; then
+            echo "No open alert issue; nothing to close."
+            exit 0
+          fi
+          gh issue close "$EXISTING" --comment "Resolved by a successful run: $RUN_URL"
+
