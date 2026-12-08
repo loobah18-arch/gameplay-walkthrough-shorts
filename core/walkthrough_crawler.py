@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Dict, List, Any, Optional, Set
 
 from config.settings import ROOT_DIR
+from core import pacing
+from core.video_renderer import VideoRenderer
 
 CATALOG_PATH = os.path.join(ROOT_DIR, "config", "game_catalog.json")
 UPLOAD_HISTORY_PATH = os.path.join(ROOT_DIR, "upload_history.json")
@@ -133,6 +135,9 @@ class WalkthroughCrawler:
         ]
         if proxy or os.environ.get("YOUTUBE_PROXY"):
             cmd.extend(["--proxy", proxy or os.environ["YOUTUBE_PROXY"]])
+        # Same browser fingerprint as the downloader: search is the first request a
+        # blocked runner usually loses, so it should not look like a script either.
+        cmd.extend(VideoRenderer.impersonate_args())
 
         cmd.append(search_target)
         results = []
@@ -200,6 +205,10 @@ class WalkthroughCrawler:
             log(f"Discovering unclipped cutscene candidates for game: '{game_name}'")
 
             for query in queries:
+                # Space out searches: a burst of ytsearch calls from one runner IP is
+                # the fastest way to earn a temporary block.
+                if query != queries[0]:
+                    pacing.pause("between search queries")
                 candidates = self.search_game_walkthroughs(
                     query=query,
                     max_results=6,

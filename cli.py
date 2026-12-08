@@ -21,6 +21,7 @@ from core.cloud_dispatcher import CloudDispatcher
 from core.cookie_manager import CookieManager
 from core.cutscene_analyzer import CutsceneAnalyzer
 from core.payoff_detector import ActualPayoffDetector
+from core import pacing
 from core.question_manager import QuestionManager
 from core.subtitle_builder import SubtitleBuilder
 from core.video_renderer import VideoRenderer, YouTubeBlockedError
@@ -768,9 +769,12 @@ def cmd_daily_job(args):
         if not candidates:
             continue
 
-        for candidate in candidates:
+        for c_index, candidate in enumerate(candidates):
             if time.monotonic() > deadline:
                 break
+            if c_index:
+                # Back-to-back probes are what trip the rate limiter; space them out.
+                pacing.pause("between candidate videos")
             print(f"🎯 Inspecting Candidate: {candidate['title']} ({candidate['url']})")
             picked = _select_verified_cutscene(
                 candidate=candidate,
@@ -823,6 +827,13 @@ def cmd_daily_job(args):
                 print(f"🚫 YouTube blocked the download for '{candidate['title']}': {e}")
                 if blocked_in_a_row >= max_blocked:
                     _abort_blocked(blocked_in_a_row, str(e))
+                # Cool down before the next candidate instead of hammering a blocked IP,
+                # but only when there is enough search budget left to use it.
+                cooldown = pacing.backoff_seconds(blocked_in_a_row)
+                if time.monotonic() + cooldown < deadline:
+                    pacing.backoff(blocked_in_a_row)
+                else:
+                    print("⏭️ Skipping cooldown: not enough search budget left.")
             except Exception as e:
                 blocked_in_a_row = 0
                 print(f"⚠️ Render failed for '{candidate['title']}': {e}. Trying next candidate...")

@@ -76,6 +76,32 @@ class VideoRenderer:
         return re.sub(r"([\\:'\[\],; ])", r"\\\1", s1)
 
     @staticmethod
+    def impersonate_args() -> List[str]:
+        """Browser TLS-fingerprint impersonation, only when curl_cffi is installed.
+
+        YouTube can refuse media URLs that do not look like a real browser's TLS
+        handshake. curl_cffi makes yt-dlp present Chrome's fingerprint. Disabled with
+        YT_IMPERSONATE=false; silently skipped when the library is missing.
+        """
+        if os.environ.get("YT_IMPERSONATE", "true").strip().lower() in {"0", "false", "no", "off"}:
+            return []
+        try:
+            import curl_cffi  # noqa: F401
+        except Exception:
+            return []
+        return ["--impersonate", os.environ.get("YT_IMPERSONATE_TARGET", "chrome")]
+
+    @staticmethod
+    def politeness_args() -> List[str]:
+        """Modest retry/backoff so one 429 does not fail the whole tier."""
+        return [
+            "--retries", os.environ.get("YTDLP_RETRIES", "5"),
+            "--fragment-retries", "5",
+            "--retry-sleep", "http:10",
+            "--sleep-requests", os.environ.get("YTDLP_SLEEP_REQUESTS", "1"),
+        ]
+
+    @staticmethod
     def build_ytdlp_download_cmd(
         video_url: str,
         start_time: Optional[float] = None,
@@ -102,6 +128,9 @@ class VideoRenderer:
             "--no-playlist",
             "--socket-timeout", "45",
         ]
+        # Politeness + browser fingerprint first, so every tier benefits.
+        cmd.extend(VideoRenderer.politeness_args())
+        cmd.extend(VideoRenderer.impersonate_args())
 
         if use_download_sections and start_time is not None and end_time is not None:
             section = f"*{VideoRenderer._format_hms(start_time)}-{VideoRenderer._format_hms(end_time)}"
@@ -404,6 +433,7 @@ class VideoRenderer:
                 "--downloader-args", f"ffmpeg_i:-ss {cls._format_hms(start_time)} -to {cls._format_hms(end_time)}",
                 "--format", "18/best[height<=720]/b", "-o", output_filepath,
             ]
+            cmd5.extend(cls.impersonate_args())
             cmd5.extend(["--cookies", cookies_path] if has_cookies else ["--no-cookies"])
             p5 = proxy or os.environ.get("YOUTUBE_PROXY")
             if p5:
