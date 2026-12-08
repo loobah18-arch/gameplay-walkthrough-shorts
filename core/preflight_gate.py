@@ -312,7 +312,9 @@ def main() -> int:
         }
     else:
         early = None
-        if slot_run and _env_true("SLOT_EARLY_WAIT", "true"):
+        # No long sleeping runs (GitHub 6h limit / user preference): rely on
+        # frequent cron check-ups. Set SLOT_EARLY_WAIT=true to restore waiting.
+        if slot_run and _env_true("SLOT_EARLY_WAIT", "false"):
             try:
                 early = wait_for_run_window()
             except Exception as exc:
@@ -346,6 +348,22 @@ def main() -> int:
     if not result["proceed"] and result.get("due_at"):
         print(f"⏰ Next slot {result['due_at']} (12:00 PM America/New_York); checked by cron '{result.get('next_cron')}'")
     print(result["reason"])
+
+    # Catalogue: record the next planned slot/run decision (updated every check).
+    try:
+        plan_path = Path(__file__).resolve().parent.parent / "next_upload_plan.json"
+        plan = {
+            "updated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "proceed": bool(result.get("proceed")),
+            "reason": result.get("reason"),
+            "next_due_at_utc": result.get("due_at", ""),
+            "slot": "12:00 PM America/New_York",
+            "last_upload_video_id": result.get("last_video_id"),
+            "elapsed_hours_since_last_upload": result.get("elapsed_hours"),
+        }
+        plan_path.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+    except Exception as exc:
+        print(f"⚠️ Could not write next_upload_plan.json ({exc}); continuing.")
 
     out_file = os.environ.get("GITHUB_OUTPUT")
     if out_file:

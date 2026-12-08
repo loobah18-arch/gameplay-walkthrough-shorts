@@ -59,8 +59,9 @@ jobs:
   preflight_gate:
     name: 🕯️ Algorithm Safety Pre-flight Gate (Zero-Sleep)
     runs-on: ubuntu-latest
-    # An early slot run waits here up to SLOT_EARLY_WAIT_MAX_MINUTES (125) for the run window.
-    timeout-minutes: 140
+    # Quick catalogue check (no long waiting run). Frequent cron check-ups
+    # re-run this gate; it proceeds only when the 12:00 ET run window is open.
+    timeout-minutes: 10
 
     outputs:
       proceed: ${{ steps.gate.outputs.proceed }}
@@ -445,7 +446,7 @@ jobs:
           # first pathspec that does not exist (download_block_state.json is only
           # created when a download gets blocked), which previously left a
           # published upload out of history and let the same clip be re-uploaded.
-          for f in upload_history.json question_history.json candle_gate_state.json download_block_state.json; do
+          for f in upload_history.json question_history.json candle_gate_state.json download_block_state.json next_upload_plan.json; do
             git add -A -- "$f" 2>/dev/null || true
           done
 
