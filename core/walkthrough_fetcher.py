@@ -204,10 +204,25 @@ class WalkthroughFetcher:
         out_template = os.path.join(self.temp_dir, f"{prefix}_%(id)s")
         sub_langs = lang if ("," in lang or "*" in lang) else f"{lang}.*,{lang}"
 
+        # YouTube's player challenge needs the same runtime/impersonation used
+        # for media downloads, otherwise subtitle extraction fails with opaque
+        # errors (e.g. UnboundLocalError: new_player_ytcfg) on datacenter IPs.
+        impersonate_args: List[str] = []
+        if os.environ.get("YT_IMPERSONATE", "true").strip().lower() not in {"0", "false", "no", "off"}:
+            try:
+                import curl_cffi  # noqa: F401
+                impersonate_args = ["--impersonate", os.environ.get("YT_IMPERSONATE_TARGET", "chrome")]
+            except Exception:
+                impersonate_args = []
+
         base_cmd = [
             "yt-dlp",
             "-4",
             "--js-runtimes", "node",
+            "--remote-components", "ejs:github",
+            *impersonate_args,
+            "--retries", "3",
+            "--retry-sleep", "http:5",
             "--ignore-no-formats-error",
             "--no-playlist",
             "--socket-timeout", "30",
@@ -221,62 +236,56 @@ class WalkthroughFetcher:
         proxy_args = self.get_proxy_args(proxy)
         bgutil_url = os.environ.get("BGUTIL_BASE_URL", "http://127.0.0.1:4416")
         pattern = os.path.join(self.temp_dir, f"{prefix}*.vtt")
+        last_stderr = ""
 
-        try:
-            # Tier 1: Public ios,android_vr clients without cookies (do NOT require subs PO tokens)
-            r1 = subprocess.run(
-                [*base_cmd, "--extractor-args", "youtube:player_client=ios,android_vr", "--no-cookies", *proxy_args, url],
+        def run_tier(label: str, extra: List[str]) -> List[str]:
+            nonlocal last_stderr
+            result = subprocess.run(
+                [*base_cmd, *extra, *proxy_args, url],
                 capture_output=True,
                 text=True,
                 check=False,
             )
-            matched = glob.glob(pattern)
+            found = glob.glob(pattern)
+            if not found:
+                last_stderr = (result.stderr or "").strip().replace("\n", " ")
+                tail = last_stderr[:160]
+                print(f"   ↳ {label}: no subtitles{(' — ' + tail) if tail else ''}")
+            return found
 
-            # Tier 2: web,mweb with bgutil HTTP PO token provider (no cookies)
+        try:
+            # Tier 1: Public mobile clients (do not require subtitle PO tokens).
+            matched = run_tier(
+                "ios/android_vr",
+                ["--extractor-args", "youtube:player_client=visionos,ios,android_vr", "--no-cookies"],
+            )
+
+            # Tier 2: HD clients with the bgutil PO token provider (no cookies).
             if not matched:
-                r2 = subprocess.run(
+                matched = run_tier(
+                    "tv/web_safari/mweb/web + POT",
                     [
-                        *base_cmd,
-                        "--remote-components", "ejs:github",
-                        "--extractor-args", "youtube:player_client=web,mweb",
+                        "--extractor-args", "youtube:player_client=tv,web_safari,mweb,web",
                         "--extractor-args", f"youtubepot-bgutilhttp:base_url={bgutil_url}",
                         "--no-cookies",
-                        *proxy_args,
-                        url,
                     ],
-                    capture_output=True,
-                    text=True,
-                    check=False,
                 )
-                matched = glob.glob(pattern)
-                if not matched and r2.stderr:
-                    r1 = r2
 
-            # Tier 3: Retry with cookies if unauthenticated requests yielded no subtitles
+            # Tier 3: Retry with cookies if unauthenticated requests yielded no subtitles.
             cookie_args = CookieManager.get_ytdlp_cookie_args(cookies_path)
             if not matched and cookie_args:
-                r3 = subprocess.run(
+                matched = run_tier(
+                    "tv/web_safari/mweb/web + cookies",
                     [
-                        *base_cmd,
-                        "--remote-components", "ejs:github",
-                        "--extractor-args", "youtube:player_client=web,mweb",
+                        "--extractor-args", "youtube:player_client=tv,web_safari,mweb,web",
                         "--extractor-args", f"youtubepot-bgutilhttp:base_url={bgutil_url}",
                         *cookie_args,
-                        *proxy_args,
-                        url,
                     ],
-                    capture_output=True,
-                    text=True,
-                    check=False,
                 )
-                matched = glob.glob(pattern)
-                if not matched and r3.stderr:
-                    r1 = r3
 
             if not matched:
-                err_tail = (getattr(r1, "stderr", "") or "").strip().replace("\n", " ")[:180]
-                if err_tail:
-                    print(f"⚠️ [fetch_transcript] No subtitles retrieved for {video_id}: {err_tail}")
+                if last_stderr:
+                    print(f"⚠️ [fetch_transcript] No subtitles retrieved for {video_id}: {last_stderr[:180]}")
                 return []
 
             vtt_file = sorted(matched, key=os.path.getmtime, reverse=True)[0]

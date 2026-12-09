@@ -77,9 +77,10 @@ I am just a machine, not a living being.
         self.assertEqual(cues, [])
         first_cmd = mock_run.call_args_list[0].args[0]
         second_cmd = mock_run.call_args_list[1].args[0]
-        self.assertIn("youtube:player_client=ios,android_vr", first_cmd)
-        self.assertIn("youtube:player_client=web,mweb", second_cmd)
+        self.assertIn("youtube:player_client=visionos,ios,android_vr", first_cmd)
+        self.assertIn("youtube:player_client=tv,web_safari,mweb,web", second_cmd)
         self.assertTrue(any("youtubepot-bgutilhttp:base_url=" in a for a in second_cmd))
+        self.assertTrue(any("--remote-components" in a for a in first_cmd))
 
     def test_parse_chapters_from_description(self):
         desc = """All Cutscenes Timestamps:
