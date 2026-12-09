@@ -63,11 +63,14 @@ class TestSubtitleBuilder(unittest.TestCase):
 
             self.assertIn("PlayResX: 1080", content)
             self.assertIn("PlayResY: 1920", content)
-            self.assertIn("Style: Cap,Montserrat ExtraBold,88", content)
-            self.assertIn("\\pos(540,1410)", content)
+            self.assertIn("Style: Cap,Montserrat ExtraBold,84", content)
+            self.assertIn("\\pos(540,1480)", content)
             self.assertIn("HeaderQuestion", content)
             self.assertIn("WHY IS TREVOR", content)
             self.assertIn("SO UNHINGED?", content)
+            # Opening hook is a short intro, then a small persistent brand.
+            self.assertIn("Dialogue: 1,0:00:00.00,0:00:02.20,HeaderQuestion", content)
+            self.assertIn("GW SHORTS", content)
             # Verify dual-layer bloom glow
             self.assertIn("\\bord18\\blur16", content)
             self.assertIn("\\bord4\\blur3", content)
@@ -76,6 +79,23 @@ class TestSubtitleBuilder(unittest.TestCase):
             # Verify karaoke dim/white colors
             self.assertIn("\\1c&H00FFFFFF&", content)
             self.assertIn("\\1c&H00A0A0A0&", content)
+
+    def test_generate_anidoc_ass_classic_keeps_letterbox_layout(self):
+        with tempfile.TemporaryDirectory() as td:
+            out_path = os.path.join(td, "classic.ass")
+            words = [{"w": "THIS", "s": 0.2, "e": 0.6}]
+            SubtitleBuilder.generate_anidoc_ass(
+                words=words,
+                output_path=out_path,
+                aspect_ratio_key="vertical_letterbox_classic",
+                max_duration=10.0,
+                top_question="WHAT HAPPENS NEXT?",
+            )
+            with open(out_path, "r", encoding="utf-8") as f:
+                content = f.read()
+            self.assertIn("Style: Cap,Montserrat ExtraBold,88", content)
+            self.assertIn("\\pos(540,1410)", content)
+            self.assertIn("HeaderQuestion,Montserrat ExtraBold,52", content)
 
 
 if __name__ == "__main__":

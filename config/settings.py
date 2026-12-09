@@ -20,16 +20,24 @@ DEFAULT_GITHUB_REPO = "loobah18-arch/gameplay-walkthrough-shorts"
 DEFAULT_WORKFLOW_FILE = "render_walkthrough_short.yml"
 
 # Aspect Ratio Presets
-# Reference style (https://youtube.com/shorts/xoJydV-xKVw) uses 9:16 vertical canvas
-# with cutscene centered and pure black bars on top and bottom for engaging questions.
+# Default 9:16 preset is a full-canvas fill (blurred background + sharp foreground).
+# The legacy black-bar composition is kept as vertical_letterbox_classic for A/B tests.
 ASPECT_RATIOS: Dict[str, Dict[str, Any]] = {
     "vertical_letterbox": {
-        "name": "9:16 Vertical Letterbox (Black Bars, Reference Style xoJydV-xKVw)",
+        "name": "9:16 Vertical Fill (Blurred BG + Sharp Foreground)",
         "width": 1080,
         "height": 1920,
         "play_res_x": 1080,
         "play_res_y": 1920,
-        "description": "16:9 cutscene centered with pure black bars on top & bottom. Header question on top black space.",
+        "description": "Full 9:16 canvas: blurred/darkened gameplay background + sharp foreground gameplay centered (no stretch, no important-content crop).",
+    },
+    "vertical_letterbox_classic": {
+        "name": "9:16 Vertical Letterbox Classic (Black Bars)",
+        "width": 1080,
+        "height": 1920,
+        "play_res_x": 1080,
+        "play_res_y": 1920,
+        "description": "Legacy 16:9 cutscene centered with pure black bars (kept for A/B comparison).",
     },
     "square_letterbox": {
         "name": "9:16 Square in Vertical Letterbox (1:1 Square + Black Bars)",

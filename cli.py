@@ -491,6 +491,28 @@ def cmd_render_cloud_job(args):
     )
     print(f"🎉 Short successfully rendered: {final_path}")
 
+    # 4b. Automated quality control report (non-blocking by default).
+    qc = None
+    try:
+        from core.quality_control import evaluate_render, write_report
+        qc = evaluate_render(
+            final_path,
+            ass_path=ass_path,
+            expect_fill=(getattr(args, "aspect_ratio", "") == "vertical_letterbox"),
+        )
+        qc_path = os.path.splitext(final_path)[0] + ".qc.json"
+        write_report(qc, qc_path)
+        status = "PASS" if qc.get("pass") else "WARN"
+        print(f"🔎 Quality control: {status} -> {qc_path}")
+        if qc.get("issues"):
+            print(f"   Issues: {qc['issues']}")
+    except Exception as qc_e:
+        print(f"⚠️ Quality control skipped/error: {qc_e}")
+    # Reject only after the report is written, so failures leave diagnostics behind.
+    if (qc and not qc.get("pass")
+            and os.environ.get("STRICT_QC", "false").lower() == "true"):
+        raise RuntimeError(f"Quality control failed: {qc['issues']}")
+
     # 5. Persist to upload history and publish only when --upload is enabled
     uploader = YouTubeUploader()
     from core.seo_optimizer import build_seo_metadata

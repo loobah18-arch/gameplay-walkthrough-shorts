@@ -530,16 +530,44 @@ class VideoRenderer:
         target_h = preset["height"]
 
         if aspect_ratio == "vertical_letterbox":
-            # 16:9 widescreen cutscene centered with pure black bars on top and bottom
-            # (Matches reference style xoJydV-xKVw: text on top black bar, zero overlap with video).
-            # Rendered at 1440x2560 by default: YouTube gives >=1440p uploads its high-bitrate
-            # VP9/AV1 encode, so Shorts stay sharper after YouTube re-compresses them.
-            # The ASS PlayRes stays 1080x1920; libass scales the text to the frame.
+            # Professional vertical composition (replaces the old black-bar letterbox):
+            # blurred+darkened gameplay fills the full 9:16 canvas as background,
+            # and the sharp original gameplay sits on top, as large as possible
+            # without stretching or cropping important content.
+            out_w, out_h = cls.output_size(target_w, target_h)
+            src_h = getattr(cls, "_source_height", 0) or 0
+            bg = (
+                f"[0:v]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,"
+                f"crop={out_w}:{out_h},setsar=1,"
+                f"boxblur=28:6,"
+                # Lift the blurred background's shadows so dark scenes never
+                # read as leftover black bars, and mute it to keep focus on gameplay.
+                f"eq=brightness=0.04:contrast=1.06:saturation=0.85,"
+                f"colorlevels=rimin=0.03:gimin=0.03:bimin=0.03[bg]"
+            )
+            fg_filters = []
+            if apply_enhancements and 0 < src_h < 600:
+                fg_filters.append("hqdn3d=1.5:1.2:4:4")
+            fg_filters.append(f"scale={out_w}:-2:flags=lanczos:force_original_aspect_ratio=decrease")
+            fg_filters.append("setsar=1")
+            if apply_enhancements:
+                fg_filters.append(VIDEO_FILTER_ENHANCE)
+                if 0 < src_h < 600:
+                    fg_filters.append("cas=0.45")
+            fg_filters.append("pad=iw+8:ih+8:4:4:color=black@0.55")
+            fg = f"[0:v]{','.join(fg_filters)}[fg]"
+            overlay = "[bg][fg]overlay=(W-w)/2:(H-h)/2-40[base]"
+            if ass_subtitle_path and os.path.isfile(ass_subtitle_path):
+                escaped_sub = cls._escape_ffmpeg_ass_path(ass_subtitle_path)
+                return f"{bg};{fg};{overlay};[base]ass={escaped_sub}[v]"
+            return f"{bg};{fg};{overlay};[base]copy[v]"
+
+        elif aspect_ratio == "vertical_letterbox_classic":
+            # Legacy pure-black-bar layout kept for A/B comparison.
             out_w, out_h = cls.output_size(target_w, target_h)
             src_h = getattr(cls, "_source_height", 0) or 0
             filters = []
             if apply_enhancements and 0 < src_h < 600:
-                # Low-res (360p/480p) source: clean macro-blocking before enlarging it 3-4x.
                 filters.append("hqdn3d=1.5:1.2:4:4")
             filters += [
                 f"scale={out_w}:-2:flags=lanczos:force_original_aspect_ratio=decrease",
@@ -626,7 +654,7 @@ class VideoRenderer:
                 apply_enhancements=apply_enhancements,
             )
 
-            if aspect_ratio == "vertical_blurred":
+            if aspect_ratio in ("vertical_blurred", "vertical_letterbox"):
                 v_filter = vf
             else:
                 v_filter = f"[0:v]{vf}[v]"
@@ -635,13 +663,13 @@ class VideoRenderer:
                 norm_filter = (
                     f",loudnorm=I={AUDIO_NORM_SETTINGS['integrated_lufs']}:"
                     f"TP={AUDIO_NORM_SETTINGS['true_peak']}:"
-                    f"LRA={AUDIO_NORM_SETTINGS['loudness_range']}"
+                    f"LRA={AUDIO_NORM_SETTINGS['loudness_range']},alimiter=limit=0.95"
                 )
             else:
                 norm_filter = ""
 
             a_filter = (
-                f"[0:a]aresample=async=1[a0];"
+                f"[0:a]highpass=f=60,lowpass=f=15000,aresample=async=1[a0];"
                 f"[1:a]volume={bgm_volume:.2f}[abgm];"
                 f"[abgm][a0]sidechaincompress=threshold=0.08:ratio=8:attack=20:release=300[ducked_bgm];"
                 f"[a0][ducked_bgm]amix=inputs=2:duration=first:dropout_transition=2{norm_filter}[a]"
@@ -652,7 +680,7 @@ class VideoRenderer:
         else:
             cmd = ["ffmpeg", "-y", "-i", raw_input]
 
-            if aspect_ratio == "vertical_blurred":
+            if aspect_ratio in ("vertical_blurred", "vertical_letterbox"):
                 filter_complex = cls.build_ffmpeg_filtergraph(
                     aspect_ratio=aspect_ratio,
                     ass_subtitle_path=ass_subtitle_path,
@@ -669,9 +697,10 @@ class VideoRenderer:
 
             if normalize_audio:
                 af = (
+                    "highpass=f=60,lowpass=f=15000,"
                     f"loudnorm=I={AUDIO_NORM_SETTINGS['integrated_lufs']}:"
                     f"TP={AUDIO_NORM_SETTINGS['true_peak']}:"
-                    f"LRA={AUDIO_NORM_SETTINGS['loudness_range']}"
+                    f"LRA={AUDIO_NORM_SETTINGS['loudness_range']},alimiter=limit=0.95"
                 )
                 cmd.extend(["-af", af])
 

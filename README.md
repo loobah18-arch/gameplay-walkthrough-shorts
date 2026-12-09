@@ -10,8 +10,13 @@ Built with a **zero-phone-load architecture**: all metadata inspection and dialo
 
 - **Cinematic 1:1 Square & 9:16 Layouts**:
   - `square` (1080x1080 / 2160x2160): Exactly matches SaisenGames reference layout — center-crops widescreen cutscenes into high-resolution square framing focusing on dramatic character faces and action.
+  - `vertical_letterbox` (default, 1080x1920 / 1440x2560): Full-canvas 9:16 fill — blurred/darkened gameplay background with a sharp 16:9 foreground, no stretch and no important-content crop.
+  - `vertical_letterbox_classic`: Legacy black-bar letterbox kept for A/B comparison.
   - `vertical_crop` (1080x1920): Direct 9:16 vertical crop.
   - `vertical_blurred` (1080x1920): Centered gameplay with blurred background letterboxing.
+- **Automated Render QC**:
+  - Every render writes a `*.qc.json` report (dimensions, black bars/frozen frames, loudness/clipping, hook and subtitle presence).
+  - QC is non-blocking by default; set `STRICT_QC=true` to reject defective exports.
 - **YouTube Cookies & Anti-Bot Defense**:
   - Accepts Netscape cookies or Base64 encoded secrets (`YOUTUBE_COOKIES`).
   - GitHub Actions runs `brainicism/bgutil-ytdlp-pot-provider` container service to generate Proof-of-Origin (PO) tokens, bypassing YouTube HTTP 403 Forbidden errors.

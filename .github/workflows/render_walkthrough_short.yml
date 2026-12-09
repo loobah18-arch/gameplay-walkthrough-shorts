@@ -16,12 +16,13 @@ on:
         required: true
         default: '55'
       aspect_ratio:
-        description: 'Aspect ratio (vertical_letterbox like xoJydV-xKVw, square_letterbox, square 1:1, or vertical 9:16)'
+        description: 'Aspect ratio (vertical_letterbox = full 9:16 fill, classic = legacy black bars, square_letterbox, square 1:1, or vertical 9:16)'
         required: true
         default: 'vertical_letterbox'
         type: choice
         options:
           - 'vertical_letterbox'
+          - 'vertical_letterbox_classic'
           - 'square_letterbox'
           - 'square'
           - 'square_hd'
@@ -253,6 +254,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: gameplay-short-${{ inputs.aspect_ratio }}
-          path: output/*.mp4
+          path: |
+            output/*.mp4
+            output/*.qc.json
           retention-days: 14
           if-no-files-found: error

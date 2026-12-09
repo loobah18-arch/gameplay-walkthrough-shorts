@@ -335,10 +335,15 @@ class SubtitleBuilder:
 
         # Y position of the subtitle text
         if aspect_ratio_key == "vertical_letterbox":
-            # 16:9 widescreen video is centered in y=656 to 1264.
-            # Bottom black bar is y=1264 to 1920.
-            # Positioning subtitles at y=1410 places them cleanly in the bottom black space,
-            # with 0% overlap on cutscene footage and clear of YouTube Shorts bottom UI.
+            # Fill layout: sharp 16:9 foreground is centered (~626-1234 in PlayRes).
+            # Captions live in the blurred band just below it: clear of gameplay,
+            # and high enough to stay out of the Shorts bottom UI (~1660+).
+            y_pos = 1480
+            cap_font_size = 84
+            header_margin_v = 170
+            header_font_size = 54
+        elif aspect_ratio_key == "vertical_letterbox_classic":
+            # Legacy black-bar layout: keep captions in bottom black bar.
             y_pos = 1410
             cap_font_size = 88
             header_margin_v = 280
@@ -364,7 +369,7 @@ Title: AniDoc Autonomous Gameplay Short Subtitles
 ScriptType: v4.00+
 PlayResX: {w_res}
 PlayResY: {h_res}
-WrapStyle: 2
+WrapStyle: 0
 ScaledBorderAndShadow: yes
 
 [V4+ Styles]
@@ -379,8 +384,18 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         clip_end_sec = max_duration if max_duration is not None else 58.0
         if top_question and top_question.strip():
             styled_q = cls.format_header_question(top_question)
-            end_q_str = cls.format_ass_time(clip_end_sec)
-            events.append(f"Dialogue: 1,0:00:00.00,{end_q_str},HeaderQuestion,,0,0,0,,{styled_q}")
+            # Strong opening hook: show briefly, then fade out (no full-video clutter).
+            intro_end = min(3.2, max(2.2, clip_end_sec * 0.12))
+            end_q_str = cls.format_ass_time(intro_end)
+            # Hook now sits over blurred gameplay (not a black bar), so it needs
+            # a proper outline/shadow to stay readable on bright scenes.
+            anim = r"{\fad(120,260)\bord5\shad2\3c&H00000000&\fscx108\fscy108\t(0,120,\fscx100\fscy100)}"
+            events.append(f"Dialogue: 1,0:00:00.00,{end_q_str},HeaderQuestion,,0,0,0,,{anim}{styled_q}")
+            # Minimal persistent branding (small, unobtrusive) after hook leaves.
+            brand = r"{\an9\fs30\alpha&H70&\bord1\shad0\1c&H00FFFFFF&\3c&H80000000&}GW SHORTS"
+            brand_start = cls.format_ass_time(min(intro_end + 0.2, clip_end_sec))
+            brand_end = cls.format_ass_time(clip_end_sec)
+            events.append(f"Dialogue: 0,{brand_start},{brand_end},HeaderQuestion,,0,0,0,,{brand}")
 
         # Filter words within duration
         valid_words = [
@@ -517,6 +532,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         )
 
         if aspect_ratio_key == "vertical_letterbox":
+            # Fill layout: captions sit in the blurred band below the foreground.
+            margin_v = 340
+            header_font_size = 54
+            header_margin_v = 170
+        elif aspect_ratio_key == "vertical_letterbox_classic":
             header_font_size = 52
             header_margin_v = 280
         elif aspect_ratio_key == "square_letterbox":
@@ -550,8 +570,18 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         clip_end_sec = max_duration if max_duration is not None else 58.0
         if top_question and top_question.strip():
             styled_q = cls.format_header_question(top_question)
-            end_q_str = cls.format_ass_time(clip_end_sec)
-            events.append(f"Dialogue: 1,0:00:00.00,{end_q_str},HeaderQuestion,,0,0,0,,{styled_q}")
+            # Strong opening hook: show briefly, then fade out (no full-video clutter).
+            intro_end = min(3.2, max(2.2, clip_end_sec * 0.12))
+            end_q_str = cls.format_ass_time(intro_end)
+            # Hook now sits over blurred gameplay (not a black bar), so it needs
+            # a proper outline/shadow to stay readable on bright scenes.
+            anim = r"{\fad(120,260)\bord5\shad2\3c&H00000000&\fscx108\fscy108\t(0,120,\fscx100\fscy100)}"
+            events.append(f"Dialogue: 1,0:00:00.00,{end_q_str},HeaderQuestion,,0,0,0,,{anim}{styled_q}")
+            # Minimal persistent branding (small, unobtrusive) after hook leaves.
+            brand = r"{\an9\fs30\alpha&H70&\bord1\shad0\1c&H00FFFFFF&\3c&H80000000&}GW SHORTS"
+            brand_start = cls.format_ass_time(min(intro_end + 0.2, clip_end_sec))
+            brand_end = cls.format_ass_time(clip_end_sec)
+            events.append(f"Dialogue: 0,{brand_start},{brand_end},HeaderQuestion,,0,0,0,,{brand}")
 
         for cue in cues:
             rel_start = cue["start"] - time_offset
