@@ -59,6 +59,10 @@ concurrency:
   group: walkthrough-short-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  # faster-whisper model used for local word-level transcription in the cloud.
+  WHISPER_MODEL: small
+
 jobs:
   render_short:
     name: 🎬 Render Walkthrough Short (Cloud Worker)
@@ -90,10 +94,19 @@ jobs:
           command -v ffmpeg >/dev/null 2>&1 || PKGS="ffmpeg $PKGS"
           sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 install -y -qq --no-install-recommends $PKGS
 
+      - name: 🎙️ Cache Whisper Model
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: whisper-${{ runner.os }}-${{ env.WHISPER_MODEL || 'small' }}
+
       - name: 📦 Install Python & Node Dependencies
         run: |
           python3 -m pip install --upgrade pip
           pip install -U yt-dlp yt-dlp-ejs bgutil-ytdlp-pot-provider
+          # Local word-level transcription is the primary subtitle path; YouTube
+          # subtitle endpoints are frequently bot-walled from datacenter IPs.
+          pip install faster-whisper
           pip install -r requirements.txt
           sudo npm install -g youtube-po-token-generator 2>/dev/null || npm install -g youtube-po-token-generator || true
 
