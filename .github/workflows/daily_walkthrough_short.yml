@@ -153,6 +153,7 @@ jobs:
           python3 -m pip install --upgrade pip
           pip install -U --pre yt-dlp yt-dlp-ejs bgutil-ytdlp-pot-provider faster-whisper soundfile curl_cffi
           pip install -r requirements.txt
+          pip install -U gdown
           sudo npm install -g youtube-po-token-generator 2>/dev/null || npm install -g youtube-po-token-generator || true
 
       - name: 🔍 Verify bgutil PO Token Service Health
