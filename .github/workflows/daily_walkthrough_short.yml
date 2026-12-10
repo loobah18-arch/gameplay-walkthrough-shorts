@@ -2,16 +2,14 @@ name: ⏰ Daily 12:00 ET Walkthrough Cutscene Shorts Pipeline
 
 on:
   schedule:
-    # Cheap half-hourly check. Shorts publish at a fixed slot, 12:00 PM America/New_York
-    # (±20 min; 17:00 UTC under EST, 16:00 UTC under EDT). The pre-flight gate lets through
-    # only the run that starts in the window before the slot (one upload per ET day, never two
-    # within 20h, channel velocity, download back-off); the clipper renders, then waits for
-    # the slot before uploading.
-    - cron: '7,37 * * * *'
-    # GitHub drops scheduled runs, so add extra fires at odd minutes 2-3h before the slot:
-    # 13:xx UTC = 09:xx EDT, 14:xx UTC = 09:xx EST (and 10:xx EDT). An early slot run waits
-    # in the gate (up to 125 min) until the run window opens, 55 min before the slot.
-    - cron: '11,23,41,53 13,14 * * *'
+    # Targeted runs only (no all-day checkups). Fixed slot: 12:00 PM America/New_York
+    # (16:00 UTC in EDT/summer, 17:00 UTC in EST/winter). The pre-flight gate lets through
+    # only runs in the window before the slot (one upload per ET day, never two within 20h,
+    # channel velocity, download back-off); the clipper renders, then waits for the slot.
+    # These 4 runs cover both DST states:
+    # - 15:07/15:37 UTC: in-window during EDT; early (waits for window) during EST.
+    # - 16:07/16:37 UTC: in-window during EST; after-window/no-op during EDT.
+    - cron: '7,37 15,16 * * *'
 
   workflow_dispatch:
     inputs:
@@ -59,9 +57,9 @@ jobs:
   preflight_gate:
     name: 🕯️ Algorithm Safety Pre-flight Gate (Zero-Sleep)
     runs-on: ubuntu-latest
-    # Quick catalogue check (no long waiting run). Frequent cron check-ups
-    # re-run this gate; it proceeds only when the 12:00 ET run window is open.
-    timeout-minutes: 10
+    # Targeted slot check. A scheduled slot run may wait for the run window to open
+    # (up to ~125 min) so a dropped/early fire can still catch the 12:00 ET slot.
+    timeout-minutes: 140
 
     outputs:
       proceed: ${{ steps.gate.outputs.proceed }}
@@ -91,6 +89,7 @@ jobs:
           # manual dispatches bypass it.
           SLOT_RUN: ${{ github.event_name == 'schedule' || inputs.slot_run == true }}
           PREFLIGHT_BYPASS: ${{ github.event_name != 'schedule' && inputs.slot_run != true }}
+          SLOT_EARLY_WAIT: 'true'
           SLOT_EARLY_WAIT_MAX_MINUTES: '125'
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID || secrets.CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET || secrets.CLIENT_SECRET }}
