@@ -345,8 +345,33 @@ def cmd_render_cloud_job(args):
         raw_output_name += ".mp4"
     output_filename = re.sub(r"[^A-Za-z0-9._-]", "_", raw_output_name)
 
-    # 1. Check if raw clip exists locally in temp/, otherwise download via yt-dlp
+    # 1. Resolve source: local file / gdrive file, else (legacy) YouTube section download
     actual_raw = VideoRenderer.find_existing_media_file(temp_raw)
+    gdrive_id = getattr(args, "gdrive_file_id", None) or (os.environ.get("GDRIVE_FILE_ID") or "").strip() or None
+    if not actual_raw and gdrive_id:
+        # Cut ONLY the needed section (not the whole video). Try remote range-seek first.
+        gdrive_url = f"https://drive.usercontent.google.com/download?id={gdrive_id}&export=download&confirm=t"
+        print(f"✂️ Fetching only the needed section {start_time}s-{end_time}s from Google Drive (no full download)...")
+        cut = subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-ss", str(start_time), "-i", gdrive_url,
+             "-t", str(max(0.1, end_time - start_time)), "-c:v", "libx264", "-preset", "veryfast", "-crf", "16",
+             "-c:a", "aac", "-b:a", "192k", temp_raw],
+            text=True, capture_output=True,
+        )
+        if cut.returncode == 0 and os.path.isfile(temp_raw) and os.path.getsize(temp_raw) > 100000:
+            actual_raw = temp_raw
+        else:
+            from core.gdrive_source import download_file as _gdl
+            gdrive_path = os.path.join(TEMP_DIR, f"gdrive_{vid_key}.mp4")
+            print(f"⚠️ Remote section-cut failed ({(cut.stderr or '').strip()[-160:]}); falling back to download+cut...")
+            gdrive_path = _gdl(gdrive_id, gdrive_path)
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-y", "-ss", str(start_time), "-i", gdrive_path,
+                 "-t", str(max(0.1, end_time - start_time)), "-c:v", "libx264", "-preset", "veryfast", "-crf", "16",
+                 "-c:a", "aac", "-b:a", "192k", temp_raw],
+                check=True,
+            )
+            actual_raw = temp_raw if os.path.isfile(temp_raw) else gdrive_path
     if not actual_raw:
         print(f"📥 Downloading section {start_time}s to {end_time}s for {vid_key}...")
         downloaded_path = VideoRenderer.download_video_section(
@@ -720,134 +745,143 @@ def _abort_blocked(count: int, detail: str) -> None:
     sys.exit(2)
 
 
+def _probe_duration_seconds(path_or_url: str) -> float:
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path_or_url],
+            capture_output=True, text=True, timeout=60,
+        ).stdout.strip()
+        return float(out.splitlines()[0]) if out else 0.0
+    except Exception:
+        return 0.0
+
+
+def _pick_window_from_local_video(video_path: str, analyzer: CutsceneAnalyzer, min_dur: int = 30, max_dur: int = 58):
+    """Transcribe short sampled windows from a local/remote video and pick the best cinematic payoff window."""
+    duration = _probe_duration_seconds(video_path)
+    if duration < 120:
+        return None
+    # sample a few windows across the middle (avoid intros/outros)
+    start_points = []
+    for frac in (0.25, 0.4, 0.55, 0.7):
+        s = max(30.0, duration * frac)
+        if s + max_dur + 10 < duration - 30:
+            start_points.append(s)
+    if not start_points:
+        start_points = [max(30.0, duration * 0.35)]
+    best = None
+    for s in start_points:
+        tmp = os.path.join(TEMP_DIR, f"probe_{int(s)}_{os.getpid()}.mp4")
+        try:
+            r = subprocess.run(
+                ["ffmpeg", "-v", "error", "-y", "-ss", str(s), "-i", video_path, "-t", "75",
+                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-b:a", "128k", tmp],
+                capture_output=True, text=True, timeout=180,
+            )
+            if r.returncode != 0 or not os.path.isfile(tmp):
+                continue
+            words = SubtitleBuilder.transcribe_audio_words(tmp, temp_dir=TEMP_DIR)
+            if not words:
+                continue
+            cues = [{"start": w["start"] + s, "end": w["end"] + s, "text": w["word"]} for w in words]
+            segs = analyzer.find_viral_segments(cues, min_duration=min_dur, max_duration=max_dur, require_payoff=False)
+            if segs:
+                seg = segs[0]
+                score = float(seg.get("score") or 0)
+                if (best is None) or score > best["score"]:
+                    best = {"start": float(seg["start"]), "end": float(seg["end"]), "score": score,
+                            "sample_dialogue": seg.get("sample_dialogue", ""), "scene_title": seg.get("sample_dialogue", "Cinematic moment")[:80]}
+        except Exception:
+            continue
+        finally:
+            try:
+                if os.path.isfile(tmp): os.remove(tmp)
+            except Exception:
+                pass
+    return best
+
+
 def cmd_daily_job(args):
-    """Autonomous 24-hour cloud runner entrypoint."""
+    """Autonomous 24-hour cloud runner entrypoint (Drive-only source)."""
     from core.preflight_gate import check_preflight_gate
     if not check_preflight_gate() and not getattr(args, "force", False):
         print("⏸️ Pre-flight spacing gate not satisfied (one upload per ET day, >= 20h apart). Exiting daily job.")
         sys.exit(0)
 
-    crawler = WalkthroughCrawler()
-    games_dict = crawler.catalog.get("games", {})
-    all_game_keys = list(games_dict.keys())
-    if not all_game_keys:
-        raise RuntimeError("No games found in catalog.")
-
-    if args.game and args.game in games_dict:
-        target_game_keys = [args.game] + [g for g in all_game_keys if g != args.game]
-    else:
-        history = crawler.get_clipped_history()
-        idx = len(history.get("entries", [])) % len(all_game_keys)
-        target_game_keys = [all_game_keys[idx]] + [g for i, g in enumerate(all_game_keys) if i != idx]
-
-    fetcher = WalkthroughFetcher()
+    from core.gdrive_source import list_folder_files, FOLDER_ID_DEFAULT
+    folder_id = getattr(args, "gdrive_folder_id", None) or os.environ.get("GDRIVE_FOLDER_ID") or FOLDER_ID_DEFAULT
     analyzer = CutsceneAnalyzer()
-    qm = QuestionManager()
+
+    print(f"📁 Drive-only source: listing folder {folder_id}", flush=True)
+    files = list_folder_files(folder_id)
+    if not files:
+        _gh_error("No source videos found in the Google Drive folder. Upload walkthrough videos to the folder.")
+        print("❌ No Drive source videos found.", flush=True)
+        sys.exit(1)
+
+    history = _load_recent_upload_state()
+    used = set()
+    for e in history.get("entries", []):
+        if isinstance(e, dict):
+            for k in ("gdrive_file_id", "source_video_id", "video_id"):
+                v = e.get(k)
+                if v: used.add(str(v))
+            v = e.get("source_name")
+            if v: used.add(str(v))
+
+    candidates = [f for f in files if f["id"] not in used and f["name"] not in used] or files
+    print(f"🎯 {len(candidates)} Drive candidate(s) (of {len(files)} total).", flush=True)
 
     rendered_successfully = False
-    blocked_in_a_row = 0
-    max_blocked = int(os.environ.get("MAX_BLOCKED_CANDIDATES", "2") or 2)
-    deadline_min = int(os.environ.get("JOB_DEADLINE_MINUTES", "32") or 32)
-    budget_s = deadline_min * 60
-    if getattr(args, "upload", False) and _slot_wait_enabled():
-        # Stop searching early enough that a render can still publish inside the slot window.
-        from core import publish_slot
-        slot_left = publish_slot.render_deadline_seconds()
-        if slot_left is not None and slot_left < budget_s:
-            budget_s = max(slot_left, 0)
-            deadline_min = max(int(budget_s // 60), 0)
-            print(f"🕛 Search budget capped to {deadline_min} min so the Short can publish in today's slot.", flush=True)
-    deadline = time.monotonic() + budget_s
-
-    for g_key in target_game_keys:
-        candidates = crawler.list_candidates(
-            preferred_game=g_key,
-            proxy=args.proxy,
-            cookies_path=args.cookies,
-            max_candidates=12,
-        )
-        if not candidates:
-            continue
-
-        for c_index, candidate in enumerate(candidates):
-            if time.monotonic() > deadline:
-                break
-            if c_index:
-                # Back-to-back probes are what trip the rate limiter; space them out.
-                pacing.pause("between candidate videos")
-            print(f"🎯 Inspecting Candidate: {candidate['title']} ({candidate['url']})")
-            picked = _select_verified_cutscene(
-                candidate=candidate,
-                fetcher=fetcher,
-                analyzer=analyzer,
-                crawler=crawler,
-                cookies_path=args.cookies,
-                proxy=args.proxy,
-            )
-            if not picked:
+    for candidate in candidates:
+        fid = candidate["id"]
+        name = candidate.get("name") or fid
+        gdrive_url = f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t"
+        print(f"🎬 Inspecting Drive source: {name} ({fid})", flush=True)
+        picked = _pick_window_from_local_video(gdrive_url, analyzer)
+        if not picked:
+            # fallback: middle 45s window
+            dur = _probe_duration_seconds(gdrive_url)
+            if dur < 60:
+                print(f"⏭️ Skipping {name}: too short/unreadable.", flush=True)
                 continue
-
-            vid_url = candidate["url"]
-            game_name = candidate["game_name"]
-            start_sec = picked["start"]
-            end_sec = picked["end"]
-            scene_title = picked["scene_title"]
-
-            # The hook is written inside the render, from the clip's own dialogue.
-            top_question = None
-
-            render_args = argparse.Namespace(
-                url=vid_url,
-                start=start_sec,
-                end=end_sec,
-                aspect_ratio="vertical_letterbox",
-                enable_subtitles=True,
-                cookies=args.cookies,
-                proxy=args.proxy,
-                po_token=getattr(args, "po_token", None),
-                visitor_data=getattr(args, "visitor_data", None),
-                output=f"{re.sub(r'[^A-Za-z0-9]+', '_', scene_title)[:40]}_letterbox.mp4",
-                top_question=top_question,
-                game=game_name,
-                scene_title=scene_title,
-                title=f"{scene_title} | {game_name}",
-                upload=getattr(args, "upload", False),
-            )
-
-            try:
-                cmd_render_cloud_job(render_args)
-                rendered_successfully = True
-                _clear_block_state()
-                break
-            except SlotMissedError as e:
-                _gh_error(f"Rendered, but not published: {e}. The Short is kept as an artifact.")
-                sys.exit(1)
-            except YouTubeBlockedError as e:
-                blocked_in_a_row += 1
-                print(f"🚫 YouTube blocked the download for '{candidate['title']}': {e}")
-                if blocked_in_a_row >= max_blocked:
-                    _abort_blocked(blocked_in_a_row, str(e))
-                # Cool down before the next candidate instead of hammering a blocked IP,
-                # but only when there is enough search budget left to use it.
-                cooldown = pacing.backoff_seconds(blocked_in_a_row)
-                if time.monotonic() + cooldown < deadline:
-                    pacing.backoff(blocked_in_a_row)
-                else:
-                    print("⏭️ Skipping cooldown: not enough search budget left.")
-            except Exception as e:
-                blocked_in_a_row = 0
-                print(f"⚠️ Render failed for '{candidate['title']}': {e}. Trying next candidate...")
-
-            if time.monotonic() > deadline:
-                break
-
-        if rendered_successfully or time.monotonic() > deadline:
+            mid = max(30.0, dur * 0.4)
+            picked = {"start": mid, "end": min(dur - 10, mid + 45), "scene_title": os.path.splitext(name)[0]}
+        start_sec = picked["start"]
+        end_sec = picked["end"]
+        scene_title = re.sub(r"[^A-Za-z0-9 ]+", " ", picked.get("scene_title") or os.path.splitext(name)[0]).strip() or "Cinematic moment"
+        game_name = re.sub(r"[_\\-]+", " ", os.path.splitext(name)[0]).strip()[:60] or "Gameplay"
+        render_args = argparse.Namespace(
+            url=gdrive_url,
+            gdrive_file_id=fid,
+            start=start_sec,
+            end=end_sec,
+            aspect_ratio="vertical_letterbox",
+            enable_subtitles=True,
+            cookies=None,
+            proxy=None,
+            po_token=None,
+            visitor_data=None,
+            output=f"{re.sub(r'[^A-Za-z0-9]+', '_', scene_title)[:40]}_letterbox.mp4",
+            top_question=None,
+            game=game_name,
+            scene_title=scene_title,
+            title=f"{scene_title} | {game_name}",
+            upload=getattr(args, "upload", False),
+        )
+        try:
+            cmd_render_cloud_job(render_args)
+            rendered_successfully = True
+            _clear_block_state()
             break
+        except SlotMissedError as e:
+            _gh_error(f"Rendered, but not published: {e}. The Short is kept as an artifact.")
+            sys.exit(1)
+        except Exception as e:
+            print(f"⚠️ Render failed for Drive source '{name}': {e}. Trying next...", flush=True)
 
     if not rendered_successfully:
-        if time.monotonic() > deadline:
-            _gh_error(f"Stopped after the {deadline_min}-minute search budget without a renderable candidate.")
-        print("❌ Could not successfully cut, render, and publish any candidate walkthrough. Aborting.")
+        print("❌ Could not render any Drive source. Aborting.")
         sys.exit(1)
 
 
@@ -900,7 +934,8 @@ def main():
 
     # render-cloud-job
     p_cloud = subparsers.add_parser("render-cloud-job", help="Internal cloud runner job")
-    p_cloud.add_argument("--url", required=True, help="YouTube video URL")
+    p_cloud.add_argument("--url", required=True, help="YouTube video URL (or source label when using --gdrive-file-id)")
+    p_cloud.add_argument("--gdrive-file-id", dest="gdrive_file_id", help="Google Drive file id to use as source video (skips YouTube download; cuts only the needed section)")
     p_cloud.add_argument("--start", required=True, type=parse_timestamp_arg, help="Start time in seconds or HH:MM:SS")
     p_cloud.add_argument("--end", required=True, type=parse_timestamp_arg, help="End time in seconds or HH:MM:SS")
     p_cloud.add_argument("--aspect-ratio", default=DEFAULT_ASPECT_RATIO, choices=list(ASPECT_RATIOS.keys()))
@@ -920,8 +955,9 @@ def main():
     p_cloud.set_defaults(func=cmd_render_cloud_job)
 
     # daily-job (autonomous 24-hour pipeline)
-    p_daily = subparsers.add_parser("daily-job", help="Autonomous 24-hour walkthrough cutscene clipper")
+    p_daily = subparsers.add_parser("daily-job", help="Autonomous 24-hour walkthrough cutscene clipper (Drive-only source)")
     p_daily.add_argument("--game", help="Optional game override (default: auto-rotate catalog)")
+    p_daily.add_argument("--gdrive-folder-id", dest="gdrive_folder_id", help="Google Drive folder id containing source walkthrough videos")
     p_daily.add_argument("--force", action="store_true", help="Bypass the pre-flight spacing gate and slot wait")
     p_daily.add_argument("--upload", action="store_true", default=True, help="Upload rendered Short to YouTube (default: True)")
     p_daily.add_argument("--no-upload", dest="upload", action="store_false", help="Skip YouTube upload")
