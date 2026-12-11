@@ -366,6 +366,8 @@ def cmd_render_cloud_job(args):
             gdrive_path = os.path.join(TEMP_DIR, f"gdrive_{vid_key}.mp4")
             print(f"⚠️ Remote section-cut failed ({(cut.stderr or '').strip()[-160:]}); falling back to download+cut...")
             gdrive_path = _gdl(gdrive_id, gdrive_path)
+            if not (os.path.isfile(gdrive_path) and os.path.getsize(gdrive_path) > 1_000_000):
+                raise RuntimeError("gdrive download produced no valid video")
             r = subprocess.run(
                 ["ffmpeg", "-v", "error", "-y", "-ss", str(start_time), "-i", gdrive_path,
                  "-t", str(max(0.1, end_time - start_time)), "-c:v", "libx264", "-preset", "veryfast", "-crf", "16",

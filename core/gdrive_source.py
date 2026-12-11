@@ -58,9 +58,10 @@ def download_file(file_id: str, dest: str) -> str:
         except Exception: pass
     url = f"https://drive.google.com/uc?id={file_id}"
     attempts = [
-        ["gdown", "--id", file_id, "-O", dest],
+        ["gdown", "--id", file_id, "-O", dest, "--fuzzy"],
         ["gdown", "--fuzzy", "-O", dest, url],
-        ["gdown", "-O", dest, f"https://drive.google.com/uc?export=download&id={file_id}&confirm=t"],
+        ["gdown", "-O", dest, f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t"],
+        ["curl", "-L", "-o", dest, f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t"],
     ]
     last = ""
     for cmd in attempts:
@@ -71,12 +72,18 @@ def download_file(file_id: str, dest: str) -> str:
         if os.path.exists(dest):
             try: os.remove(dest)
             except Exception: pass
-    # fallback: wget (may fail for large confirm-protected files)
-    r2 = subprocess.run(["wget", "-q", "-O", dest, f"https://drive.google.com/uc?export=download&id={file_id}&confirm=t"],
-                        text=True, capture_output=True)
-    if _looks_like_video(dest):
-        return dest
-    raise RuntimeError(f"gdrive download failed: {last or (r2.stderr or '')[-300:]}")
+    # python gdown API (handles large-file confirm tokens in newer versions)
+    try:
+        import gdown as _gdown
+        _gdown.download(id=file_id, output=dest, quiet=False, fuzzy=True)
+        if _looks_like_video(dest):
+            return dest
+    except Exception as e:
+        last = str(e)[-300:]
+        if os.path.exists(dest):
+            try: os.remove(dest)
+            except Exception: pass
+    raise RuntimeError(f"gdrive download failed: {last}")
 
 
 def pick_next(folder_id: str = FOLDER_ID_DEFAULT, used_names: Optional[set] = None) -> Optional[Dict[str, str]]:
