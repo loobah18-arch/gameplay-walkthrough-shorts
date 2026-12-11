@@ -330,7 +330,8 @@ def cmd_render_cloud_job(args):
         sys.exit(1)
 
     video_url = args.url
-    vid_key = _extract_video_key(video_url)
+    gdrive_id = getattr(args, "gdrive_file_id", None) or (os.environ.get("GDRIVE_FILE_ID") or "").strip() or None
+    vid_key = gdrive_id or _extract_video_key(video_url)
     clip_duration = end_time - start_time
 
     os.makedirs(TEMP_DIR, exist_ok=True)
@@ -548,6 +549,7 @@ def cmd_render_cloud_job(args):
             top_question=top_question or "",
             duration=clip_duration,
             transcript=transcript,
+            extra={"gdrive_file_id": getattr(args, "gdrive_file_id", None), "source_url": getattr(args, "url", "")},
         )
         if not record.get("published"):
             # publish_short catches upload errors and records the render unpublished; treat
@@ -568,6 +570,7 @@ def cmd_render_cloud_job(args):
             top_question=top_question or "",
             published=False,
             duration=clip_duration,
+            extra={"gdrive_file_id": getattr(args, "gdrive_file_id", None), "source_url": getattr(args, "url", "")},
         )
         if slot_reason:
             raise SlotMissedError(slot_reason)

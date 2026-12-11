@@ -108,6 +108,7 @@ class YouTubeUploader:
         published: bool = False,
         youtube_id: Optional[str] = None,
         duration: float = 0.0,
+        extra: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Appends entry to upload_history.json with timestamp and metadata."""
         history = self.load_history()
@@ -126,6 +127,10 @@ class YouTubeUploader:
             "youtube_id": youtube_id or "",
             "status": "published" if published else "ready_for_upload",
         }
+        if extra:
+            for k, v in extra.items():
+                if v not in (None, ""):
+                    entry[k] = v
 
         history.append(entry)
         try:
@@ -148,6 +153,7 @@ class YouTubeUploader:
         duration: float = 0.0,
         privacy_status: str = "public",
         transcript: str = "",
+        extra: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         Uploads Short to YouTube if credentials exist, or saves clean metadata artifact.
@@ -183,6 +189,7 @@ class YouTubeUploader:
                 top_question=top_question,
                 published=False,
                 duration=duration,
+                extra=extra,
             )
 
         print(f"🚀 Publishing Short to YouTube: '{seo_title}'...")
@@ -226,6 +233,7 @@ class YouTubeUploader:
                 published=True,
                 youtube_id=yt_id,
                 duration=duration,
+                extra=extra,
             )
         except Exception as e:
             print(f"⚠️ YouTube upload error ({e}). Saving artifact safely without publishing.")
@@ -238,4 +246,5 @@ class YouTubeUploader:
                 top_question=top_question,
                 published=False,
                 duration=duration,
+                extra=extra,
             )
