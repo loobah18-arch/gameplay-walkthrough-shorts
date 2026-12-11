@@ -699,8 +699,7 @@ class VideoRenderer:
         """
         Executes FFmpeg locally in cloud runner environment.
         """
-        if bgm_path is None and os.path.isfile(DEFAULT_BGM_PATH):
-            bgm_path = DEFAULT_BGM_PATH
+        # No extra BGM added by repo (keep original/source audio only).
 
         final_output = os.path.join(self.output_dir, output_filename)
         VideoRenderer._source_height = self.probe_height(raw_video_path)
@@ -711,7 +710,7 @@ class VideoRenderer:
             output_file=final_output,
             aspect_ratio=aspect_ratio,
             ass_subtitle_path=ass_subtitle_path,
-            bgm_path=bgm_path,
+            bgm_path=None,  # no extra bgm
         )
 
         subprocess.run(cmd, check=True)
