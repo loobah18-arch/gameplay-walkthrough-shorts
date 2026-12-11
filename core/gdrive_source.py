@@ -208,3 +208,8 @@ def stop_rclone_serve(proc):
                 proc.kill()
     except Exception:
         pass
+
+
+# back-compat alias
+def list_folder_files(folder_id: Optional[str] = None) -> List[Dict]:
+    return list_folder_videos(folder_id)
