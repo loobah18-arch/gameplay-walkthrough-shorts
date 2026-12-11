@@ -58,9 +58,9 @@ def download_file(file_id: str, dest: str) -> str:
         except Exception: pass
     url = f"https://drive.google.com/uc?id={file_id}"
     attempts = [
-        ["gdown", "--id", file_id, "-O", dest, "--fuzzy"],
-        ["gdown", "--fuzzy", "-O", dest, url],
-        ["gdown", "-O", dest, f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t"],
+        ["gdown", "--id", file_id, "-O", dest],
+        ["gdown", url, "-O", dest],
+        ["gdown", f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t", "-O", dest],
         ["curl", "-L", "-o", dest, f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t"],
     ]
     last = ""
@@ -75,7 +75,7 @@ def download_file(file_id: str, dest: str) -> str:
     # python gdown API (handles large-file confirm tokens in newer versions)
     try:
         import gdown as _gdown
-        _gdown.download(id=file_id, output=dest, quiet=False, fuzzy=True)
+        _gdown.download(id=file_id, output=dest, quiet=False)
         if _looks_like_video(dest):
             return dest
     except Exception as e:
