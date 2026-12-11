@@ -819,15 +819,20 @@ def cmd_daily_job(args):
         print("❌ No Drive source videos found.", flush=True)
         sys.exit(1)
 
-    history = _load_recent_upload_state()
+    # Track which Drive files were already used (from upload_history.json / state if present)
     used = set()
-    for e in history.get("entries", []):
+    history_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "upload_history.json")
+    try:
+        with open(history_path, "r", encoding="utf-8") as f:
+            history = json.load(f)
+    except Exception:
+        history = []
+    entries = history if isinstance(history, list) else history.get("entries", []) if isinstance(history, dict) else []
+    for e in entries:
         if isinstance(e, dict):
-            for k in ("gdrive_file_id", "source_video_id", "video_id"):
+            for k in ("gdrive_file_id", "source_video_id", "video_id", "source_name"):
                 v = e.get(k)
                 if v: used.add(str(v))
-            v = e.get("source_name")
-            if v: used.add(str(v))
 
     candidates = [f for f in files if f["id"] not in used and f["name"] not in used] or files
     print(f"🎯 {len(candidates)} Drive candidate(s) (of {len(files)} total).", flush=True)
