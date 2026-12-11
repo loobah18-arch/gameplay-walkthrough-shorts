@@ -37,22 +37,46 @@ def list_folder_files(folder_id: str = FOLDER_ID_DEFAULT) -> List[Dict[str, str]
     return items
 
 
+def _looks_like_video(path: str) -> bool:
+    if not os.path.isfile(path) or os.path.getsize(path) < 1_000_000:
+        return False
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
+                           capture_output=True, text=True, timeout=30)
+        return r.returncode == 0 and bool(r.stdout.strip())
+    except Exception:
+        return os.path.getsize(path) > 1_000_000
+
+
 def download_file(file_id: str, dest: str) -> str:
     """Download a public Drive file to dest (returns dest)."""
     os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
-    if os.path.isfile(dest) and os.path.getsize(dest) > 1_000_000:
+    if _looks_like_video(dest):
         return dest
+    if os.path.exists(dest):
+        try: os.remove(dest)
+        except Exception: pass
     url = f"https://drive.google.com/uc?id={file_id}"
-    # gdown handles large-file confirm tokens
-    r = subprocess.run(["gdown", "--fuzzy", "-O", dest, url], text=True, capture_output=True)
-    if r.returncode != 0 or not os.path.isfile(dest):
-        # fallback: wget confirm
-        r2 = subprocess.run(["wget", "-q", "--show-progress", "-O", dest,
-                             f"https://drive.google.com/uc?export=download&id={file_id}"],
-                            text=True, capture_output=True)
-        if r2.returncode != 0 and not os.path.isfile(dest):
-            raise RuntimeError(f"gdrive download failed: {r.stderr[-300:]}")
-    return dest
+    attempts = [
+        ["gdown", "--id", file_id, "-O", dest],
+        ["gdown", "--fuzzy", "-O", dest, url],
+        ["gdown", "-O", dest, f"https://drive.google.com/uc?export=download&id={file_id}&confirm=t"],
+    ]
+    last = ""
+    for cmd in attempts:
+        r = subprocess.run(cmd, text=True, capture_output=True)
+        last = (r.stderr or r.stdout or "")[-300:]
+        if _looks_like_video(dest):
+            return dest
+        if os.path.exists(dest):
+            try: os.remove(dest)
+            except Exception: pass
+    # fallback: wget (may fail for large confirm-protected files)
+    r2 = subprocess.run(["wget", "-q", "-O", dest, f"https://drive.google.com/uc?export=download&id={file_id}&confirm=t"],
+                        text=True, capture_output=True)
+    if _looks_like_video(dest):
+        return dest
+    raise RuntimeError(f"gdrive download failed: {last or (r2.stderr or '')[-300:]}")
 
 
 def pick_next(folder_id: str = FOLDER_ID_DEFAULT, used_names: Optional[set] = None) -> Optional[Dict[str, str]]:
