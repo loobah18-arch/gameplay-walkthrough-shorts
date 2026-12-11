@@ -219,5 +219,20 @@
     "published": false,
     "youtube_id": "",
     "status": "ready_for_upload"
+  },
+  {
+    "timestamp": "2026-12-11T15:38:53.604937+00:00",
+    "title": "Could You Survive This? | cyberpunk 2077 #Shorts",
+    "game_name": "cyberpunk 2077",
+    "source_video_id": "1MJzoaJYus048_wMR672147VhXsbiuc7k",
+    "cutscene_title": "cyberpunk 2077",
+    "top_question": "COULD YOU SURVIVE THIS?",
+    "file": "cyberpunk_2077_letterbox.mp4",
+    "duration": 35.0,
+    "published": false,
+    "youtube_id": "",
+    "status": "ready_for_upload",
+    "gdrive_file_id": "1MJzoaJYus048_wMR672147VhXsbiuc7k",
+    "source_url": "https://drive.usercontent.google.com/download?id=1MJzoaJYus048_wMR672147VhXsbiuc7k&export=download&confirm=t"
   }
 ]
