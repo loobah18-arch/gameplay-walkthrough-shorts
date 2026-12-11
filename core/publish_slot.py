@@ -45,17 +45,31 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
-def slot_time_et() -> Tuple[int, int]:
-    """Slot wall-clock time in ET, from PUBLISH_SLOT_ET ('HH:MM', default 12:00)."""
-    raw = (os.environ.get("PUBLISH_SLOT_ET", "") or "12:00").strip()
+def _tuned_slot() -> Tuple[int, int]:
+    """Best-upload-time (self-tuning) slot. Falls back to fixed 12:00 ET unless confidently locked."""
+    # Explicit env override wins.
+    raw = (os.environ.get("PUBLISH_SLOT_ET", "") or "").strip()
+    if raw:
+        try:
+            hh, mm = raw.split(":", 1)
+            h, m = int(hh), int(mm)
+            if 0 <= h < 24 and 0 <= m < 60:
+                return h, m
+        except ValueError:
+            pass
     try:
-        hh, mm = raw.split(":", 1)
-        h, m = int(hh), int(mm)
-        if 0 <= h < 24 and 0 <= m < 60:
-            return h, m
-    except ValueError:
+        from core.upload_tuner import recommended_slot
+        h, m = recommended_slot()
+        if 0 <= int(h) < 24 and 0 <= int(m) < 60:
+            return int(h), int(m)
+    except Exception:
         pass
     return 12, 0
+
+
+def slot_time_et() -> Tuple[int, int]:
+    """Slot wall-clock time in ET (self-tuning when confident; default 12:00)."""
+    return _tuned_slot()
 
 
 def tolerance_minutes() -> int:

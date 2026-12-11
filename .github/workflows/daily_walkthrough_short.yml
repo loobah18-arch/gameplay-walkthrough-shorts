@@ -242,7 +242,7 @@ jobs:
           # first pathspec that does not exist (download_block_state.json is only
           # created when a download gets blocked), which previously left a
           # published upload out of history and let the same clip be re-uploaded.
-          for f in upload_history.json question_history.json candle_gate_state.json download_block_state.json next_upload_plan.json; do
+          for f in upload_history.json upload_time_tuner.json question_history.json candle_gate_state.json download_block_state.json next_upload_plan.json; do
             git add -A -- "$f" 2>/dev/null || true
           done
 

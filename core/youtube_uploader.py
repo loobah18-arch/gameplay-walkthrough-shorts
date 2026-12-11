@@ -140,6 +140,13 @@ class YouTubeUploader:
         except Exception as e:
             print(f"⚠️ Warning: Failed to write to {self.history_path}: {e}")
 
+        # Passive best-upload-time learning (no-op unless metrics present; never blocks upload).
+        try:
+            from core.upload_tuner import record_observation
+            record_observation(entry)
+        except Exception:
+            pass
+
         return entry
 
     def publish_short(
