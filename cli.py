@@ -761,6 +761,7 @@ def _probe_duration_seconds(path_or_url: str) -> float:
 
 def _pick_window_from_local_video(video_path: str, analyzer: CutsceneAnalyzer, min_dur: int = 30, max_dur: int = 58):
     """Transcribe short sampled windows from a local/remote video and pick the best cinematic payoff window."""
+    os.makedirs(TEMP_DIR, exist_ok=True)
     duration = _probe_duration_seconds(video_path)
     if duration < 120:
         return None
@@ -848,13 +849,14 @@ def cmd_daily_job(args):
         print(f"🎬 Inspecting Drive source: {name} ({fid})", flush=True)
         picked = _pick_window_from_local_video(gdrive_url, analyzer)
         if not picked:
-            # fallback: middle 45s window
+            # fallback: middle 45s window (or a safe default when duration probe fails on remote URL)
             dur = _probe_duration_seconds(gdrive_url)
-            if dur < 60:
-                print(f"⏭️ Skipping {name}: too short/unreadable.", flush=True)
-                continue
-            mid = max(30.0, dur * 0.4)
-            picked = {"start": mid, "end": min(dur - 10, mid + 45), "scene_title": os.path.splitext(name)[0]}
+            if dur >= 60:
+                mid = max(30.0, dur * 0.4)
+                picked = {"start": mid, "end": min(dur - 10, mid + 45), "scene_title": os.path.splitext(name)[0]}
+            else:
+                print(f"⚠️ Could not read duration for {name}; trying a default middle window.", flush=True)
+                picked = {"start": 300.0, "end": 345.0, "scene_title": os.path.splitext(name)[0]}
         start_sec = picked["start"]
         end_sec = picked["end"]
         scene_title = re.sub(r"[^A-Za-z0-9 ]+", " ", picked.get("scene_title") or os.path.splitext(name)[0]).strip() or "Cinematic moment"
@@ -886,7 +888,23 @@ def cmd_daily_job(args):
             _gh_error(f"Rendered, but not published: {e}. The Short is kept as an artifact.")
             sys.exit(1)
         except Exception as e:
+            err = str(e)
+            if "too short/unreadable" in err.lower() or "duration" in err.lower():
+                # shouldn't happen here, but keep safe
+                pass
             print(f"⚠️ Render failed for Drive source '{name}': {e}. Trying next...", flush=True)
+            # If the chosen window was bad (e.g. beyond duration / no stream), retry once with a safe early window.
+            if "No such file" not in err and start_sec > 120:
+                try:
+                    print(f"↩️ Retrying {name} with a safe early window...", flush=True)
+                    render_args.start = 120.0
+                    render_args.end = 165.0
+                    cmd_render_cloud_job(render_args)
+                    rendered_successfully = True
+                    _clear_block_state()
+                    break
+                except Exception as e2:
+                    print(f"⚠️ Retry also failed for '{name}': {e2}", flush=True)
 
     if not rendered_successfully:
         print("❌ Could not render any Drive source. Aborting.")
