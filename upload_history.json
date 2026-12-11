@@ -206,5 +206,18 @@
     "published": true,
     "youtube_id": "HoLtVgi3LWU",
     "status": "published"
+  },
+  {
+    "timestamp": "2026-12-11T05:35:29.429019+00:00",
+    "title": "What Would You Do Here? | detroit #Shorts",
+    "game_name": "detroit",
+    "source_video_id": "8180c313d7",
+    "cutscene_title": "detroit",
+    "top_question": "WHAT WOULD YOU DO HERE?",
+    "file": "detroit_letterbox.mp4",
+    "duration": 45.0,
+    "published": false,
+    "youtube_id": "",
+    "status": "ready_for_upload"
   }
 ]
