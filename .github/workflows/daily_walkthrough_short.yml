@@ -103,28 +103,15 @@ jobs:
     needs: preflight_gate
     if: needs.preflight_gate.outputs.proceed == 'true'
     runs-on: ubuntu-latest
-    # Starts up to 55 min before the 12:00 ET slot, renders (search budget 32 min, capped so
-    # the render can still publish by slot+20), waits for the slot, then uploads.
-    # When YouTube refuses the runner (cookies/bot wall) the job retries with a cooldown,
-    # so this timeout must cover several attempts (MAX_RETRY_ATTEMPTS × ~45 min).
+    # Starts up to 55 min before the 12:00 ET slot, renders, waits for the slot, then uploads.
+    # Source videos come from public Google Drive; no YouTube download cookies/PO tokens are used.
+    # Failed source/render attempts retry with cooldown; timeout covers MAX_RETRY_ATTEMPTS.
     timeout-minutes: 240
     outputs:
-      # Which cookie set the run used (primary/backup/none); shown in failure alerts.
-      cookie_source: ${{ steps.cookies.outputs.source }}
-    env:
-      TS_ENABLED: ${{ secrets.TS_OAUTH_CLIENT_ID != '' || secrets.TS_AUTHKEY != '' }}
+      # Source type shown in failure alerts. Daily rendering no longer uses YouTube cookies.
+      cookie_source: drive
 
     steps:
-      - name: 🛡️ Launch bgutil PO Token Provider Container
-        run: |
-          docker run -d --name bgutil-provider --restart always -p 4416:4416 brainicism/bgutil-ytdlp-pot-provider 2>/dev/null || true
-          for i in {1..10}; do
-            if curl -s http://127.0.0.1:4416/ping 2>/dev/null | grep -q "version"; then
-              echo "✅ bgutil Docker ready on :4416"
-              break
-            fi
-            sleep 1
-          done
       - name: 📥 Check out repository
         uses: actions/checkout@v4
         with:
@@ -148,184 +135,11 @@ jobs:
           sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 install -y -qq --no-install-recommends $PKGS
           sudo fc-cache -f 2>/dev/null || true
 
-      - name: 📦 Install Python & Node Dependencies
+      - name: 📦 Install Python Dependencies
         run: |
           python3 -m pip install --upgrade pip
-          pip install -U --pre yt-dlp yt-dlp-ejs bgutil-ytdlp-pot-provider faster-whisper soundfile curl_cffi
           pip install -r requirements.txt
-          pip install -U gdown
-          sudo npm install -g youtube-po-token-generator 2>/dev/null || npm install -g youtube-po-token-generator || true
-
-      - name: 🔍 Verify bgutil PO Token Service Health
-        run: |
-          echo "Checking bgutil PO token service on port 4416..."
-          for i in 1 2 3 4 5; do
-            if curl -sf http://127.0.0.1:4416/ping 2>/dev/null; then
-              echo "✅ bgutil PO token provider is healthy on port 4416"
-              break
-            fi
-            sleep 2
-          done
-
-      # ── Residential IP via the owner's phone ─────────────────────────────────────
-      # YouTube bot-walls GitHub's datacenter IPs. If Tailscale secrets are set, the
-      # runner joins the tailnet and routes its traffic through the phone (Tailscale
-      # app → "Run as exit node"). If the phone is offline, the job falls back to the
-      # cookies + PO token path exactly as before.
-      - name: 🔑 Mint short-lived Tailscale key
-        id: tskey
-        if: ${{ env.TS_ENABLED == 'true' }}
-        continue-on-error: true
-        env:
-          TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-          TS_OAUTH_SECRET: ${{ secrets.TS_OAUTH_SECRET }}
-          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
-          TS_TAG: ${{ vars.TS_TAG || 'tag:ci' }}
-        run: |
-          set -u
-          if [ -z "${TS_OAUTH_SECRET:-}" ]; then
-            echo "key=$TS_AUTHKEY" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          CID=$(printf '%s' "${TS_OAUTH_CLIENT_ID:-}" | tr -d '[:space:]')
-          SEC=$(printf '%s' "$TS_OAUTH_SECRET" | tr -d '[:space:]')
-          case "$SEC" in tskey-client-*) ;; *) echo "::warning title=Tailscale secret::TS_OAUTH_SECRET does not start with tskey-client- (starts with '${SEC:0:10}')";; esac
-          [ -z "$CID" ] && CID=$(printf '%s' "$SEC" | cut -d- -f3)
-          RESP=$(curl -s -w '\n%{http_code}' -d "client_id=$CID" -d "client_secret=$SEC" https://api.tailscale.com/api/v2/oauth/token)
-          CODE=$(echo "$RESP" | tail -1); BODY=$(echo "$RESP" | sed '$d')
-          echo "OAuth token exchange: HTTP $CODE"
-          if [ "$CODE" != "200" ]; then echo "::warning title=Tailscale OAuth failed::token exchange HTTP $CODE: $(echo "$BODY" | head -c 200)"; exit 1; fi
-          echo "Granted scopes: $(echo "$BODY" | jq -r '.scope // "?"')"
-          TOKEN=$(echo "$BODY" | jq -r .access_token)
-          echo "::add-mask::$TOKEN"
-          REQ=$(jq -nc --arg t "$TS_TAG" '{capabilities:{devices:{create:{reusable:false,ephemeral:true,preauthorized:true,tags:[$t]}}},expirySeconds:3600,description:"gh-shorts"}')
-          RESP=$(curl -s -w '\n%{http_code}' -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "$REQ" https://api.tailscale.com/api/v2/tailnet/-/keys)
-          CODE=$(echo "$RESP" | tail -1); BODY=$(echo "$RESP" | sed '$d')
-          echo "Create auth key ($TS_TAG): HTTP $CODE"
-          if [ "$CODE" != "200" ]; then echo "::warning title=Tailscale key failed::create key HTTP $CODE: $(echo "$BODY" | head -c 200). Needs Auth Keys Write scope and tag $TS_TAG owned by you."; exit 1; fi
-          KEY=$(echo "$BODY" | jq -r .key)
-          echo "::add-mask::$KEY"
-          echo "key=$KEY" >> "$GITHUB_OUTPUT"
-
-      - name: 📱 Connect to phone via Tailscale
-        id: ts
-        if: ${{ steps.tskey.outcome == 'success' && steps.tskey.outputs.key != '' }}
-        continue-on-error: true
-        uses: tailscale/github-action@v4
-        with:
-          authkey: ${{ steps.tskey.outputs.key }}
-          hostname: gh-shorts-${{ github.run_id }}
-          timeout: 1m
-          retry: 2
-
-      - name: 🌐 Route YouTube traffic through phone (exit node)
-        id: phone_route
-        if: ${{ steps.ts.outcome == 'success' }}
-        continue-on-error: true
-        env:
-          TS_EXIT_NODE: ${{ vars.TS_EXIT_NODE }}
-        run: |
-          set -u
-          BEFORE=$(curl -s -m 10 https://api.ipify.org || echo "?")
-          read -r NODE STATE <<< "$(python3 core/phone_route.py resolve "${TS_EXIT_NODE:-}" || true)" || true
-          NODE="${NODE:-}"; STATE="${STATE:-}"
-          if [ -z "$NODE" ]; then
-            echo "::warning title=Phone offline::No Tailscale exit node found. Using cookies + PO token fallback. Open Tailscale on the phone and keep 'Run as exit node' on."
-            exit 0
-          fi
-          if [ "$STATE" != "online" ]; then
-            # Phone-wait: the clipper polls `tailscale status --json` for up to PHONE_WAIT_MINUTES
-            # (10) right before its first download, then falls back to cookies + PO token.
-            echo "📱 Exit node $NODE is offline right now; the clipper will wait up to ${PHONE_WAIT_MINUTES:-10} min for it before downloading."
-            echo "active=true" >> "$GITHUB_OUTPUT"
-            echo "PHONE_EXIT_NODE=$NODE" >> "$GITHUB_ENV"
-            exit 0
-          fi
-          if sudo tailscale set --exit-node="$NODE" --exit-node-allow-lan-access=true && sleep 3 \
-             && AFTER=$(curl -s -m 20 https://api.ipify.org) && [ -n "$AFTER" ] && [ "$AFTER" != "$BEFORE" ]; then
-            echo "✅ Routing through phone $NODE (public IP $BEFORE → $AFTER)"
-            echo "active=true" >> "$GITHUB_OUTPUT"
-            echo "PHONE_EXIT_NODE=$NODE" >> "$GITHUB_ENV"
-            echo "📱 Downloads routed through the phone's mobile IP." >> "$GITHUB_STEP_SUMMARY"
-            # Park the route: the clipper switches it on only while yt-dlp downloads,
-            # so model downloads, APIs and the YouTube upload use GitHub's fast network.
-            sudo tailscale set --exit-node= || true
-          else
-            echo "::warning title=Phone route failed::Exit node $NODE did not pass traffic. Using cookies + PO token fallback."
-            sudo tailscale set --exit-node= || true
-          fi
-
-      - name: 🛡️ Generate YouTube PO Token via Node.js
-        id: pot_gen
-        run: |
-          set -uo pipefail
-          GLOBAL_NODE_ROOT="$(npm root -g 2>/dev/null || true)"
-          POT_JSON=$(NODE_PATH="$GLOBAL_NODE_ROOT" timeout 30 node -e "
-            const { generate } = require('youtube-po-token-generator');
-            generate().then(r => { console.log(JSON.stringify(r)); }).catch(e => { console.log('{}'); });
-          " 2>/dev/null || echo '{}')
-
-          PO_TOKEN=$(echo "$POT_JSON" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('poToken',''))" 2>/dev/null || echo "")
-          VISITOR_DATA=$(echo "$POT_JSON" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('visitorData',''))" 2>/dev/null || echo "")
-
-          if [ -n "$PO_TOKEN" ] && [ -n "$VISITOR_DATA" ]; then
-            echo "✅ PO Token generated successfully"
-            echo "po_token=$PO_TOKEN" >> "$GITHUB_OUTPUT"
-            echo "visitor_data=$VISITOR_DATA" >> "$GITHUB_OUTPUT"
-          else
-            echo "⚠️ PO Token empty; relying on local bgutil container service on port 4416"
-            echo "po_token=" >> "$GITHUB_OUTPUT"
-            echo "visitor_data=" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: 🍪 Decode YouTube Cookies
-        id: cookies
-        env:
-          YOUTUBE_COOKIES: ${{ secrets.YOUTUBE_COOKIES }}
-          # Optional second login. Cookies expire after weeks, so a backup set means a
-          # stale primary no longer fails the whole run.
-          YOUTUBE_COOKIES_2: ${{ secrets.YOUTUBE_COOKIES_2 }}
-        run: |
-          set -euo pipefail
-          python3 -c "
-          import os, sys
-          from core.cookie_manager import CookieManager
-
-          candidates = [('primary', os.environ.get('YOUTUBE_COOKIES', '')),
-                        ('backup',  os.environ.get('YOUTUBE_COOKIES_2', ''))]
-          candidates = [(name, raw.strip()) for name, raw in candidates if raw.strip()]
-
-          if not candidates:
-              print('ℹ️ No YOUTUBE_COOKIES secret configured. Will attempt download via public client.')
-              open(os.environ['GITHUB_OUTPUT'], 'a').write('source=none\n')
-              sys.exit(0)
-
-          chosen = None
-          for name, raw in candidates:
-              try:
-                  info = CookieManager.validate_cookies_content(CookieManager.decode_cookie_data(raw))
-              except Exception as exc:
-                  print(f'⚠️ {name} cookies could not be parsed ({exc}); skipping.')
-                  continue
-              print(f'🍪 {name} cookies: valid={info[\"valid\"]}, expired={info[\"expired_count\"]}')
-              if info['valid'] and info['expired_count'] == 0:
-                  chosen = (name, raw)
-                  break
-              if chosen is None:
-                  chosen = (name, raw)  # best effort if nothing is clean
-
-          if chosen is None:
-              print('⚠️ No usable cookies; relying on public/mobile clients.')
-              open(os.environ['GITHUB_OUTPUT'], 'a').write('source=none\n')
-              sys.exit(0)
-
-          name, raw = chosen
-          CookieManager.export_cookie_file(raw, 'youtube_cookies.txt')
-          print(f'✅ Exported youtube_cookies.txt from {name} cookies.')
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as fh:
-              fh.write(f'source={name}\n')
-          if name != 'primary':
-              print(f'::warning title=Using backup YouTube cookies::The primary cookie set is invalid or expired; the backup set is being used. Refresh YOUTUBE_COOKIES when you can.')
-          "
+          pip install -U faster-whisper soundfile gdown
 
       - name: 🎬 Autonomous Cutscene Crawl, Question Hook & Letterbox Render
         env:
@@ -334,17 +148,16 @@ jobs:
           FORCE_RUN: ${{ inputs.force_run == true && inputs.slot_run != true }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          YOUTUBE_PROXY: ${{ secrets.YOUTUBE_PROXY }}
+          # Public Google Drive source folder. No YouTube cookies/PO tokens are needed.
+          GDRIVE_FOLDER_ID: ${{ vars.GDRIVE_FOLDER_ID }}
+          # YouTube upload authorization (separate from source downloading).
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID || secrets.CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET || secrets.CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN || secrets.REFRESH_TOKEN }}
-          YT_PO_TOKEN: ${{ steps.pot_gen.outputs.po_token }}
-          YT_VISITOR_DATA: ${{ steps.pot_gen.outputs.visitor_data }}
           JOB_DEADLINE_MINUTES: ${{ vars.JOB_DEADLINE_MINUTES || '32' }}
           # Slot runs (scheduled, or dispatch with slot_run=true) hold the upload for the
           # 12:00 PM America/New_York slot (±20 min).
           SLOT_WAIT: ${{ github.event_name == 'schedule' || inputs.slot_run == true }}
-          PHONE_WAIT_MINUTES: ${{ vars.PHONE_WAIT_MINUTES || '10' }}
           MIN_SOURCE_HEIGHT: ${{ vars.MIN_SOURCE_HEIGHT || '360' }}
           HD_SOURCE_HEIGHT: ${{ vars.HD_SOURCE_HEIGHT || '720' }}
           OUTPUT_HEIGHT: ${{ vars.OUTPUT_HEIGHT || '2560' }}
@@ -356,16 +169,6 @@ jobs:
           RETRY_COOLDOWN_MINUTES: ${{ vars.RETRY_COOLDOWN_MINUTES || '20' }}
         run: |
           set -euo pipefail
-          COOKIE_ARGS=()
-          if [ -f youtube_cookies.txt ]; then
-            COOKIE_ARGS=(--cookies youtube_cookies.txt)
-          fi
-
-          POT_ARGS=()
-          if [ -n "$YT_PO_TOKEN" ]; then
-            POT_ARGS=(--po-token "$YT_PO_TOKEN" --visitor-data "$YT_VISITOR_DATA")
-          fi
-
           GAME_ARG=()
           if [ -n "$INPUT_GAME" ] && [ "$INPUT_GAME" != "auto" ]; then
             GAME_ARG=(--game "$INPUT_GAME")
@@ -390,9 +193,7 @@ jobs:
             python3 cli.py daily-job \
               "${GAME_ARG[@]}" \
               "${FORCE_ARG[@]}" \
-              "${UPLOAD_ARG[@]}" \
-              "${COOKIE_ARGS[@]}" \
-              "${POT_ARGS[@]}"
+              "${UPLOAD_ARG[@]}"
             rc=$?
             set -e
 
@@ -420,16 +221,11 @@ jobs:
             fi
 
             attempt=$((attempt + 1))
-            echo "⏳ Nothing published yet (exit ${rc}); retrying in ${COOLDOWN_MIN} min so YouTube's block/rate-limit can clear..."
+            echo "⏳ Nothing published yet (exit ${rc}); retrying in ${COOLDOWN_MIN} min..."
             sleep $((COOLDOWN_MIN * 60))
             # Later attempts publish as soon as the Short is ready, so a late retry still lands today.
             export SLOT_WAIT=false
           done
-
-      - name: 🔌 Stop routing through phone
-        if: ${{ always() && steps.phone_route.outputs.active == 'true' }}
-        continue-on-error: true
-        run: sudo tailscale set --exit-node= || true
 
       - name: 📅 Calculate Next Exact Upload Cron & Commit History
         if: always()
@@ -471,7 +267,7 @@ jobs:
           if-no-files-found: ignore
 
   # A failed run used to fail silently at whatever hour it fired. This opens (or updates)
-  # one GitHub issue so the owner is emailed and can fix it, e.g. refresh expired cookies.
+  # one GitHub issue so the owner is emailed and can fix it, e.g. check Drive source / YouTube OAuth.
   alert_on_failure:
     name: 🚨 Alert on Failed Run
     needs: [preflight_gate, daily_walkthrough_short]
@@ -499,12 +295,11 @@ jobs:
           - **Clipper job:** $JOB_RESULT
 
           **What to check, in order**
-          1. **Cookies** — if the log shows "Sign in to confirm you're not a bot" or a 403 on
-             every candidate, refresh \`YOUTUBE_COOKIES\` (or the \`YOUTUBE_COOKIES_2\` backup).
-             Export them from a logged-in browser with a "Get cookies.txt LOCALLY" extension.
-          2. **YouTube block** — a 429/403 that clears after a cooldown is temporary; the job
-             already retries. Repeated days of blocking means the runner IP is flagged.
-          3. **Nothing rendered** — the search budget ran out; check the catalog queries.
+          1. **Source** — confirm the public Google Drive folder (`GDRIVE_FOLDER_ID`, or repo
+             default) has readable gameplay videos that aren't already used. Phone rendering isn't required.
+          2. **Render** — check clip quality, subtitle/audio, and rendering errors; the job already retries.
+          3. **Publishing** — if rendering succeeded but upload failed, check YouTube OAuth
+             (`YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN`), not source cookies.
 
           This issue is reused: the next failure comments here instead of opening another, and
           a successful run closes it automatically.

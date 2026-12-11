@@ -124,7 +124,7 @@ class TestWaitForRunWindow(_Env):
 class TestGateMain(_Env):
     def _run_main(self, env, decide_result):
         out = Path(tempfile.mkdtemp()) / "out"
-        env = {**env, "GITHUB_OUTPUT": str(out)}
+        env = {**env, "GITHUB_OUTPUT": str(out), "SLOT_EARLY_WAIT": "true"}
         with patch.dict(os.environ, env), \
                 patch.object(preflight_gate, "decide", return_value=decide_result) as d, \
                 patch.object(preflight_gate, "wait_for_run_window", return_value=None) as w, \
@@ -212,10 +212,9 @@ class TestWorkflowWiring(unittest.TestCase):
         self.assertNotIn("run_id", conc["group"])
         self.assertIs(conc["cancel-in-progress"], False)
 
-    def test_crons_cover_2_to_3h_before_slot_in_est_and_edt(self):
+    def test_targeted_crons_cover_daily_slot_in_est_and_edt_without_all_day_checks(self):
         crons = [c["cron"] for c in self.on["schedule"]]
-        self.assertEqual(crons[0], publish_slot.WORKFLOW_CRON)
-        self.assertIn(publish_slot.EXTRA_CRON, crons)
+        self.assertEqual(crons, ["7,37 15,16 * * *"])
         fires = []
         for c in crons:
             mins, hours = c.split()[:2]
@@ -223,12 +222,13 @@ class TestWorkflowWiring(unittest.TestCase):
             ms = [int(m) for m in mins.split(",")]
             self.assertTrue(all(m not in (0, 30) for m in ms), c)
             fires += [(h, m) for h in hs for m in ms]
+        self.assertLess(len(fires), 8)  # targeted, not all-day checkups
         for day in (WINTER, SUMMER):
             slot = publish_slot.slot_on(day)
             leads = [(slot - utc(day.year, day.month, day.day, h, m)).total_seconds() / 60 for h, m in fires]
-            extra = [x for x in leads if 120 <= x <= 180]
-            self.assertGreaterEqual(len(extra), 5, (day, sorted(extra)))
-            # every early fire within 3h is either in the window or waits for it
+            in_window = [x for x in leads if publish_slot.latest_lead_minutes() <= x <= publish_slot.earliest_lead_minutes()]
+            self.assertTrue(in_window, (day, sorted(leads)))
+            # any early fire within 3h is either in the window or waits for it
             for x in leads:
                 if 55 < x <= 180:
                     self.assertGreater(publish_slot.early_wait_seconds(slot - timedelta(minutes=x)), 0)

@@ -12,9 +12,10 @@ Built with a **zero-phone-load architecture**: all metadata inspection and dialo
   - `square` (1080x1080 / 2160x2160): Exactly matches SaisenGames reference layout — center-crops widescreen cutscenes into high-resolution square framing focusing on dramatic character faces and action.
   - `vertical_crop` (1080x1920): Direct 9:16 vertical crop.
   - `vertical_blurred` (1080x1920): Centered gameplay with blurred background letterboxing.
-- **YouTube Cookies & Anti-Bot Defense**:
-  - Accepts Netscape cookies or Base64 encoded secrets (`YOUTUBE_COOKIES`).
-  - GitHub Actions runs `brainicism/bgutil-ytdlp-pot-provider` container service to generate Proof-of-Origin (PO) tokens, bypassing YouTube HTTP 403 Forbidden errors.
+- **Google Drive Source (No YouTube Source Cookies Required)**:
+  - **Daily production reads walkthrough videos from a public Google Drive folder**, not YouTube.
+  - Nothing renders on your phone; all rendering happens on GitHub-hosted runners.
+  - No Tailscale, paid proxy, recurring cookie export, or phone exit node is required.
 - **Targeted Slicing (`--download-sections`)**:
   - Never downloads multi-hour 50GB walkthrough videos. It downloads **only** the requested 30–60 second cutscene window.
 - **Dynamic Dialogue Tension Analyzer**:
@@ -46,23 +47,22 @@ Built with a **zero-phone-load architecture**: all metadata inspection and dialo
 
 ---
 
-## 🍪 Setting Up YouTube Cookies
+## 📁 Setting Up Google Drive Source
 
-Long gameplay walkthroughs and 4K cutscenes often trigger YouTube bot detection when downloaded from cloud servers. Configuring cookies ensures 100% reliable fetching:
+Daily rendering does **not** require `YOUTUBE_COOKIES`, `YOUTUBE_COOKIES_2`, YouTube PO tokens, Tailscale, paid proxies, or rendering on your phone.
 
-1. Install the browser extension **"Get cookies.txt LOCALLY"** (Chrome / Firefox / Brave).
-2. Log in to [YouTube](https://www.youtube.com).
-3. Open the extension while on YouTube and click **"Export"** to save `cookies.txt`.
-4. Validate your cookies locally:
-   ```bash
-   python3 cli.py validate-cookies --file cookies.txt
-   ```
-5. Add the cookies to your GitHub Repository Secrets:
-   - Go to your repository on GitHub: `Settings` → `Secrets and variables` → `Actions`.
-   - Click **New repository secret**.
-   - **Name**: `YOUTUBE_COOKIES`
-   - **Value**: Paste the raw contents of `cookies.txt` (or base64 encode it: `base64 -w 0 cookies.txt`).
-6. Optional: add a second login as `YOUTUBE_COOKIES_2` (same steps). Cookies expire after weeks, so the workflows use the primary set when it is valid and automatically fall back to the backup when it is missing or expired.
+1. Create/pick a **Google Drive folder** containing gameplay walkthrough videos (`.mp4`, `.mkv`, `.webm`, `.mov`, `.m4v`).
+2. Upload source videos to that folder from your phone or any other device. Rendering still happens on GitHub Actions.
+3. Share the folder as **Anyone with the link can view** (source videos only; no private secrets).
+4. Copy the folder ID from its link (`https://drive.google.com/drive/folders/FOLDER_ID`).
+5. In GitHub repository **Settings → Secrets and variables → Actions → Variables**, add/update:
+   - **Name**: `GDRIVE_FOLDER_ID`
+   - **Value**: `FOLDER_ID`
+6. Optional source-choice controls remain handled by `GDRIVE_FOLDER_ID`; no repeated re-exporting cookies.
+
+**YouTube upload authorization is separate.** To actually publish, configure `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN`. Those authorize uploads; they are not source-download cookies.
+
+**Separate legacy/manual YouTube rendering:** `render_walkthrough_short` can render a YouTube source URL, but that optional path may need cookies if YouTube blocks cloud downloads. The scheduled Drive-only `daily_walkthrough_short` pipeline does not.
 
 ---
 
