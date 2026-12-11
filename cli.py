@@ -349,34 +349,74 @@ def cmd_render_cloud_job(args):
     # 1. Resolve source: local file / gdrive file, else (legacy) YouTube section download
     actual_raw = VideoRenderer.find_existing_media_file(temp_raw)
     gdrive_id = getattr(args, "gdrive_file_id", None) or (os.environ.get("GDRIVE_FILE_ID") or "").strip() or None
+    gdrive_name = getattr(args, "gdrive_name", None) or (os.environ.get("GDRIVE_FILE_NAME") or "").strip() or None
     if not actual_raw and gdrive_id:
-        # Cut ONLY the needed section (not the whole video). Try remote range-seek first.
-        gdrive_url = f"https://drive.usercontent.google.com/download?id={gdrive_id}&export=download&confirm=t"
-        print(f"✂️ Fetching only the needed section {start_time}s-{end_time}s from Google Drive (no full download)...")
-        cut = subprocess.run(
-            ["ffmpeg", "-v", "error", "-y", "-ss", str(start_time), "-i", gdrive_url,
-             "-t", str(max(0.1, end_time - start_time)), "-c:v", "libx264", "-preset", "veryfast", "-crf", "16",
-             "-c:a", "aac", "-b:a", "192k", temp_raw],
-            text=True, capture_output=True,
-        )
-        if cut.returncode == 0 and os.path.isfile(temp_raw) and os.path.getsize(temp_raw) > 100000:
+        # Cut ONLY the needed section. Prefer authenticated rclone serve (range-seek => fetches only needed bytes).
+        rclone_proc = None
+        cut = None
+        try:
+            from core.gdrive_source import rclone_config_path, start_rclone_serve, stop_rclone_serve
+            cfg = rclone_config_path()
+            if cfg:
+                # resolve name if missing
+                if not gdrive_name:
+                    try:
+                        from core.gdrive_source import list_folder_videos
+                        for it in list_folder_videos():
+                            if it.get("id") == gdrive_id:
+                                gdrive_name = it.get("name"); break
+                    except Exception:
+                        gdrive_name = None
+                rclone_proc, base = start_rclone_serve()
+                if base and gdrive_name:
+                    import urllib.parse
+                    src_url = f"{base}/{urllib.parse.quote(gdrive_name)}"
+                    print(f"✂️ Fetching only the needed section {start_time}s-{end_time}s via authenticated Drive range-seek (no full download)...")
+                    cut = subprocess.run(
+                        ["ffmpeg", "-v", "error", "-y", "-ss", str(start_time), "-i", src_url,
+                         "-t", str(max(0.1, end_time - start_time)), "-c:v", "libx264", "-preset", "veryfast", "-crf", "16",
+                         "-c:a", "aac", "-b:a", "192k", temp_raw],
+                        text=True, capture_output=True,
+                    )
+        except Exception as e:
+            print(f"⚠️ rclone range-seek unavailable ({e}); will try other methods.")
+        finally:
+            try:
+                if rclone_proc: stop_rclone_serve(rclone_proc)
+            except Exception:
+                pass
+
+        if cut and cut.returncode == 0 and os.path.isfile(temp_raw) and os.path.getsize(temp_raw) > 100000:
             actual_raw = temp_raw
         else:
-            from core.gdrive_source import download_file as _gdl
-            gdrive_path = os.path.join(TEMP_DIR, f"gdrive_{vid_key}.mp4")
-            print(f"⚠️ Remote section-cut failed ({(cut.stderr or '').strip()[-160:]}); falling back to download+cut...")
-            gdrive_path = _gdl(gdrive_id, gdrive_path)
-            if not (os.path.isfile(gdrive_path) and os.path.getsize(gdrive_path) > 1_000_000):
-                raise RuntimeError("gdrive download produced no valid video")
-            r = subprocess.run(
-                ["ffmpeg", "-v", "error", "-y", "-ss", str(start_time), "-i", gdrive_path,
+            # Fallback: public remote URL (works for small/public files), then authenticated download+cut.
+            gdrive_url = f"https://drive.usercontent.google.com/download?id={gdrive_id}&export=download&confirm=t"
+            print(f"✂️ Fetching only the needed section {start_time}s-{end_time}s from Google Drive...")
+            cut2 = subprocess.run(
+                ["ffmpeg", "-v", "error", "-y", "-ss", str(start_time), "-i", gdrive_url,
                  "-t", str(max(0.1, end_time - start_time)), "-c:v", "libx264", "-preset", "veryfast", "-crf", "16",
                  "-c:a", "aac", "-b:a", "192k", temp_raw],
                 text=True, capture_output=True,
             )
-            if r.returncode != 0 or not (os.path.isfile(temp_raw) and os.path.getsize(temp_raw) > 100000):
-                raise RuntimeError(f"download+cut failed: {(r.stderr or '').strip()[-200:]}")
-            actual_raw = temp_raw
+            if cut2.returncode == 0 and os.path.isfile(temp_raw) and os.path.getsize(temp_raw) > 100000:
+                actual_raw = temp_raw
+            else:
+                from core.gdrive_source import download_file as _gdl
+                gdrive_path = os.path.join(TEMP_DIR, f"gdrive_{vid_key}.mp4")
+                err = (cut2.stderr or '').strip()[-160:] if cut2 else ((cut.stderr or '').strip()[-160:] if cut else '')
+                print(f"⚠️ Remote section-cut failed ({err}); falling back to authenticated download+cut...")
+                gdrive_path = _gdl(gdrive_id, gdrive_path)
+                if not (os.path.isfile(gdrive_path) and os.path.getsize(gdrive_path) > 1_000_000):
+                    raise RuntimeError("gdrive download produced no valid video")
+                r = subprocess.run(
+                    ["ffmpeg", "-v", "error", "-y", "-ss", str(start_time), "-i", gdrive_path,
+                     "-t", str(max(0.1, end_time - start_time)), "-c:v", "libx264", "-preset", "veryfast", "-crf", "16",
+                     "-c:a", "aac", "-b:a", "192k", temp_raw],
+                    text=True, capture_output=True,
+                )
+                if r.returncode != 0 or not (os.path.isfile(temp_raw) and os.path.getsize(temp_raw) > 100000):
+                    raise RuntimeError(f"download+cut failed: {(r.stderr or '').strip()[-200:]}")
+                actual_raw = temp_raw
     if not actual_raw:
         print(f"📥 Downloading section {start_time}s to {end_time}s for {vid_key}...")
         downloaded_path = VideoRenderer.download_video_section(
