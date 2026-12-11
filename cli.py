@@ -357,7 +357,11 @@ def cmd_render_cloud_job(args):
         try:
             from core.gdrive_source import rclone_config_path, start_rclone_serve, stop_rclone_serve
             cfg = rclone_config_path()
-            if cfg:
+            src_url = ""
+            # if caller already provided a local served URL, use it directly
+            if str(getattr(args, "url", "") or "").startswith("http://127.0.0.1:"):
+                src_url = args.url
+            elif cfg:
                 # resolve name if missing
                 if not gdrive_name:
                     try:
@@ -371,13 +375,14 @@ def cmd_render_cloud_job(args):
                 if base and gdrive_name:
                     import urllib.parse
                     src_url = f"{base}/{urllib.parse.quote(gdrive_name)}"
-                    print(f"✂️ Fetching only the needed section {start_time}s-{end_time}s via authenticated Drive range-seek (no full download)...")
-                    cut = subprocess.run(
-                        ["ffmpeg", "-v", "error", "-y", "-ss", str(start_time), "-i", src_url,
-                         "-t", str(max(0.1, end_time - start_time)), "-c:v", "libx264", "-preset", "veryfast", "-crf", "16",
-                         "-c:a", "aac", "-b:a", "192k", temp_raw],
-                        text=True, capture_output=True,
-                    )
+            if src_url:
+                print(f"✂️ Fetching only the needed section {start_time}s-{end_time}s via authenticated Drive range-seek (no full download)...")
+                cut = subprocess.run(
+                    ["ffmpeg", "-v", "error", "-y", "-ss", str(start_time), "-i", src_url,
+                     "-t", str(max(0.1, end_time - start_time)), "-c:v", "libx264", "-preset", "veryfast", "-crf", "16",
+                     "-c:a", "aac", "-b:a", "192k", temp_raw],
+                    text=True, capture_output=True,
+                )
         except Exception as e:
             print(f"⚠️ rclone range-seek unavailable ({e}); will try other methods.")
         finally:
