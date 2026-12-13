@@ -1,15 +1,16 @@
-name: ⏰ Daily 12:00 ET Walkthrough Cutscene Shorts Pipeline
+name: ⏰ Daily 10:30 PM IST Walkthrough Cutscene Shorts Pipeline
 
 on:
   schedule:
-    # Targeted runs only (no all-day checkups). Fixed slot: 12:00 PM America/New_York
-    # (16:00 UTC in EDT/summer, 17:00 UTC in EST/winter). The pre-flight gate lets through
-    # only runs in the window before the slot (one upload per ET day, never two within 20h,
-    # channel velocity, download back-off); the clipper renders, then waits for the slot.
-    # These 4 runs cover both DST states:
-    # - 15:07/15:37 UTC: in-window during EDT; early (waits for window) during EST.
-    # - 16:07/16:37 UTC: in-window during EST; after-window/no-op during EDT.
-    - cron: '7,37 15,16 * * *'
+    # Fixed slot: 10:30 PM Asia/Kolkata every day (17:00 UTC; IST has no DST).
+    # Runs start at 10:20 PM IST; the clipper renders, then waits for the slot.
+    # GitHub often delivers/drops scheduled runs hours late, so catch-up fires
+    # follow later that night: the gate accepts any start from 10:20 PM IST to
+    # IST midnight when nothing is published on that IST day yet (one upload
+    # per IST day, never two within 20h, remains enforced for every fire).
+    - cron: '50,57 16 * * *'  # 22:20 / 22:27 IST (primary)
+    - cron: '7,37 17 * * *'   # 22:37 / 23:07 IST (catch-up)
+    - cron: '7 18 * * *'      # 23:37 IST (last catch-up)
 
   workflow_dispatch:
     inputs:
@@ -28,12 +29,12 @@ on:
           - 'cyberpunk_2077'
           - 'the_last_of_us'
       slot_run:
-        description: 'Slot run: behave exactly like a scheduled run (12:00 ET slot window, wait for the slot, all gates). Dispatch between 09:00 and 11:50 ET. Overrides force_run.'
+        description: 'Slot run: behave exactly like a scheduled run (10:30 PM IST slot window, wait for the slot, all gates). Dispatch between 20:15 and 23:59 IST. Overrides force_run.'
         required: false
         default: false
         type: boolean
       force_run:
-        description: 'Bypass the pre-flight spacing gate and the 12:00 ET slot wait (ignored when slot_run is true)'
+        description: 'Bypass the pre-flight spacing gate and the 10:30 PM IST slot wait (ignored when slot_run is true)'
         required: false
         default: false
         type: boolean
@@ -103,7 +104,8 @@ jobs:
     needs: preflight_gate
     if: needs.preflight_gate.outputs.proceed == 'true'
     runs-on: ubuntu-latest
-    # Starts up to 55 min before the 12:00 ET slot, renders, waits for the slot, then uploads.
+    # Starts at 10:20 PM IST, renders, waits for the 10:30 PM IST slot, then uploads.
+    # Late catch-up starts (after the slot, before IST midnight) upload as soon as rendered.
     # Source videos come from public Google Drive; no YouTube download cookies/PO tokens are used.
     # Failed source/render attempts retry with cooldown; timeout covers MAX_RETRY_ATTEMPTS.
     timeout-minutes: 240
@@ -160,7 +162,7 @@ jobs:
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN || secrets.REFRESH_TOKEN }}
           JOB_DEADLINE_MINUTES: ${{ vars.JOB_DEADLINE_MINUTES || '32' }}
           # Slot runs (scheduled, or dispatch with slot_run=true) hold the upload for the
-          # 12:00 PM America/New_York slot (±20 min).
+          # 10:30 PM Asia/Kolkata slot (catch-up renders publish immediately after it).
           SLOT_WAIT: ${{ github.event_name == 'schedule' || inputs.slot_run == true }}
           MIN_SOURCE_HEIGHT: ${{ vars.MIN_SOURCE_HEIGHT || '360' }}
           HD_SOURCE_HEIGHT: ${{ vars.HD_SOURCE_HEIGHT || '720' }}
@@ -239,7 +241,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-          # The schedule is a fixed half-hourly gate; just report the next 12:00 ET slot.
+          # The schedule is fixed crons; just report the next 10:30 PM IST slot.
           python3 core/schedule_updater.py || true
 
           # Stage each state file on its own. A single `git add` aborts on the

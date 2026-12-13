@@ -584,7 +584,7 @@ def cmd_render_cloud_job(args):
     publish = bool(getattr(args, "upload", False))
     slot_reason = ""
     if publish and _slot_wait_enabled():
-        # Scheduled runs: render first, then hold the upload for the 12:00 PM ET slot.
+        # Scheduled runs: render first, then hold the upload for the 10:30 PM IST slot.
         from core import publish_slot
         publish, slot_reason = publish_slot.wait_for_slot(uploader.history_path)
         print(("🕛 " if publish else "⛔ Not publishing: ") + slot_reason, flush=True)
@@ -858,7 +858,7 @@ def cmd_daily_job(args):
     """Autonomous 24-hour cloud runner entrypoint (Drive-only source)."""
     from core.preflight_gate import check_preflight_gate
     if not check_preflight_gate() and not getattr(args, "force", False):
-        print("⏸️ Pre-flight spacing gate not satisfied (one upload per ET day, >= 20h apart). Exiting daily job.")
+        print("⏸️ Pre-flight spacing gate not satisfied (one upload per IST day, >= 20h apart). Exiting daily job.")
         sys.exit(0)
 
     from core.gdrive_source import list_folder_files, FOLDER_ID_DEFAULT

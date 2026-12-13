@@ -16,21 +16,21 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-ET = None  # set lazily
+ET = None  # set lazily (legacy name; the slot zone is now Asia/Kolkata)
 
 def _et():
     global ET
     if ET is None:
         from zoneinfo import ZoneInfo
-        ET = ZoneInfo('America/New_York')
+        ET = ZoneInfo('Asia/Kolkata')
     return ET
 
 DEFAULT_STATE = Path(__file__).resolve().parent.parent / "upload_time_tuner.json"
 # Fixed default (must match publish_slot default). Kept literal to avoid circular import.
-DEFAULT_SLOT = (12, 0)
-# Must stay inside daily_walkthrough_short.yml cron window (15:07/37 & 16:07/37 UTC).
-# 12:00 ET is the existing default; 12:20 ET is also inside the +/-20 min slot window.
-CANDIDATES = [(12, 0), (12, 20)]
+# NOTE: publish_slot no longer consults the tuner — the owner fixed the slot at
+# 10:30 PM IST. This module only records observations now.
+DEFAULT_SLOT = (22, 30)
+CANDIDATES = [(22, 30), (22, 50)]
 MIN_SAMPLES_PER_CANDIDATE = 2
 MIN_TOTAL = 4
 LEAD_RATIO = 1.15  # winner must beat runner-up by 15%

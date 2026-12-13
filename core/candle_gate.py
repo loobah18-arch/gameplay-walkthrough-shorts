@@ -37,14 +37,14 @@ NEAR_THRESHOLD_PERCENT = 0.85  # 85% of threshold (e.g. >= 1,700 views when thre
 NEAR_THRESHOLD_VIEWS = int(EARLY_VIEWS_THRESHOLD * NEAR_THRESHOLD_PERCENT)
 TIMER_DELAY_SECONDS = 3600     # 1 hour recheck timer
 
-# Layer 0 Constants: daily-slot spacing guard (one published upload per ET day,
-# never two within 20h). The slot itself (12:00 PM America/New_York) lives in publish_slot.
+# Layer 0 Constants: daily-slot spacing guard (one published upload per IST day,
+# never two within 20h). The slot itself (10:30 PM Asia/Kolkata) lives in publish_slot.
 MIN_UPLOAD_SPACING_HOURS = 20.0
 
 try:
-    from core.publish_slot import et_date as _et_date
+    from core.publish_slot import ist_date as _ist_date
 except ImportError:  # script-dir import
-    from publish_slot import et_date as _et_date
+    from publish_slot import ist_date as _ist_date
 
 
 class CandleGate:
@@ -63,29 +63,29 @@ class CandleGate:
     ) -> Dict[str, Any]:
         """
         Layer 0 - Daily-slot spacing gate:
-        At most one published upload per America/New_York calendar day, and never two
-        within min_spacing_hours (20h). The ET-day rule is applied when both
+        At most one published upload per Asia/Kolkata calendar day, and never two
+        within min_spacing_hours (20h). The IST-day rule is applied when both
         last_published_at and now are given; elapsed_hours alone checks the 20h floor.
-        If within max_inline_wait_hours of the 20h mark (and on a new ET day), an inline
+        If within max_inline_wait_hours of the 20h mark (and on a new IST day), an inline
         sleep is suggested; the pre-flight gate passes 0 so the runner never sleeps here.
         """
-        same_et_day = bool(
+        same_ist_day = bool(
             last_published_at is not None and now is not None
-            and _et_date(last_published_at) >= _et_date(now)
+            and _ist_date(last_published_at) >= _ist_date(now)
         )
-        can_upload = elapsed_hours >= min_spacing_hours and not same_et_day
+        can_upload = elapsed_hours >= min_spacing_hours and not same_ist_day
         remaining_hours = max(min_spacing_hours - elapsed_hours, 0.0)
         requires_spacing_sleep = (
-            (not can_upload) and not same_et_day and (0 < remaining_hours <= max_inline_wait_hours)
+            (not can_upload) and not same_ist_day and (0 < remaining_hours <= max_inline_wait_hours)
         )
         spacing_sleep_seconds = int(remaining_hours * 3600.0) + 5 if requires_spacing_sleep else 0
 
-        if same_et_day:
-            decision = "UPLOAD_BLOCKED_SAME_ET_DAY"
+        if same_ist_day:
+            decision = "UPLOAD_BLOCKED_SAME_IST_DAY"
             recommendation = (
-                f"⏳ Daily Slot Guard: a Short was already published on ET day "
-                f"{_et_date(last_published_at).isoformat()} ({elapsed_hours:.1f}h ago). "
-                f"One upload per ET day; next upload at the next daily slot."
+                f"⏳ Daily Slot Guard: a Short was already published on IST day "
+                f"{_ist_date(last_published_at).isoformat()} ({elapsed_hours:.1f}h ago). "
+                f"One upload per IST day; next upload at the next daily slot."
             )
         elif not can_upload and not requires_spacing_sleep:
             decision = "UPLOAD_BLOCKED_MIN_SPACING"
@@ -105,7 +105,7 @@ class CandleGate:
             decision = "SPACING_CLEARED"
             recommendation = (
                 f"✅ Daily Slot Spacing Cleared: Active video has been up for {elapsed_hours:.1f}h "
-                f"(>= {min_spacing_hours:.0f}h, new ET day). Evaluating performance under Layer 1 & Layer 2."
+                f"(>= {min_spacing_hours:.0f}h, new IST day). Evaluating performance under Layer 1 & Layer 2."
             )
 
         return {
@@ -117,7 +117,8 @@ class CandleGate:
             "elapsed_hours": round(elapsed_hours, 2),
             "min_spacing_hours": min_spacing_hours,
             "remaining_hours": round(remaining_hours, 2),
-            "same_et_day": same_et_day,
+            "same_ist_day": same_ist_day,
+            "same_et_day": same_ist_day,  # legacy alias
             "recommendation": recommendation,
         }
 
@@ -388,7 +389,7 @@ class CandleGate:
             history_candles.append(hourly_velocity)
             history_candles = history_candles[-48:]
 
-            # Layer 0: daily-slot spacing guard (one per ET day, never within 20h)
+            # Layer 0: daily-slot spacing guard (one per IST day, never within 20h)
             spacing_eval = self.evaluate_upload_spacing(
                 elapsed_hours, last_published_at=published_at, now=now
             )
@@ -410,7 +411,7 @@ class CandleGate:
             timer_seconds = layer1_eval.get("timer_seconds", 3600)
 
             # Precedence:
-            # 1. Layer 0: daily-slot spacing guard (one per ET day, >= 20h apart)
+            # 1. Layer 0: daily-slot spacing guard (one per IST day, >= 20h apart)
             # 2. Layer 1: Early momentum gate (>=2k in 24h or 1h timer)
             # 3. Layer 2: Viral velocity gate (>=2.5k views/hr)
             requires_spacing_sleep = spacing_eval.get("requires_spacing_sleep", False)

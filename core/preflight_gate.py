@@ -3,11 +3,11 @@
 Algorithm Safety Pre-flight Gate (Layer 0, Layer 1 & Layer 2).
 
 Uses CandleGate to evaluate upload readiness cleanly with ZERO runner sleeping:
-  - Daily slot: Shorts publish at a fixed 12:00 PM America/New_York (±20 min), via
-    zoneinfo so it holds across DST. A scheduled run proceeds only when it starts
-    in the run window before today's slot (see core/publish_slot.py); the clipper
-    renders, then waits for the slot before uploading.
-  - Layer 0 (Daily Slot Spacing): at most one published upload per ET day, never two
+  - Daily slot: Shorts publish at a fixed 10:30 PM Asia/Kolkata. A scheduled run
+    proceeds only when it starts in the run window (10:20 PM IST to IST midnight,
+    catch-up; see core/publish_slot.py); the clipper renders, then waits for the
+    slot before uploading (catch-up renders publish as soon as ready).
+  - Layer 0 (Daily Slot Spacing): at most one published upload per IST day, never two
     within 20h, judged at the planned publish time.
   - Layer 1 & Layer 2 (Live Channel Telemetry): when YouTube OAuth credentials exist,
     blocks if the latest Short crossed >= 2k views in 24h or >= 2.5k views/hr velocity.
@@ -84,11 +84,12 @@ def decide(
 ) -> Dict[str, Any]:
     """
     Pure zero-sleep decision function evaluating the daily slot window, Layer 0
-    spacing (one per ET day, >= 20h apart) and optional Layer 1/2 live channel velocity.
+    spacing (one per IST day, >= 20h apart) and optional Layer 1/2 live channel velocity.
 
-    slot_mode=True (scheduled runs): proceed only inside the run window before today's
-    12:00 ET slot, with spacing judged at the slot. slot_mode=False (the clipper's own
-    re-check, manual non-forced runs): spacing rule only, judged at `now`.
+    slot_mode=True (scheduled runs): proceed only inside today's run window
+    (10:20 PM IST to IST midnight catch-up), with spacing judged at the publish
+    time. slot_mode=False (the clipper's own re-check, manual non-forced runs):
+    spacing rule only, judged at `now`.
     """
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
@@ -281,7 +282,7 @@ def wait_for_run_window(
     slot = publish_slot.slot_for(opens)
     print(
         f"⏳ Early slot run: waiting {wait_s / 60:.1f} min for the run window to open at "
-        f"{opens.astimezone(publish_slot.ET):%H:%M %Z} (slot {slot.astimezone(publish_slot.ET):%H:%M %Z}).",
+        f"{opens.astimezone(publish_slot.IST):%H:%M IST} (slot {slot.astimezone(publish_slot.IST):%H:%M IST}).",
         flush=True,
     )
     while True:
@@ -346,7 +347,7 @@ def main() -> int:
     icon = "✅ PROCEED" if result["proceed"] else "🛑 SKIP"
     print(f"{icon} | elapsed={result['elapsed_hours']}h | last_upload={result['last_video_id']}")
     if not result["proceed"] and result.get("due_at"):
-        print(f"⏰ Next slot {result['due_at']} (12:00 PM America/New_York); checked by cron '{result.get('next_cron')}'")
+        print(f"⏰ Next slot {result['due_at']} (10:30 PM Asia/Kolkata); checked by cron '{result.get('next_cron')}'")
     print(result["reason"])
 
     # Catalogue: record the next planned slot/run decision (updated every check).
@@ -357,7 +358,7 @@ def main() -> int:
             "proceed": bool(result.get("proceed")),
             "reason": result.get("reason"),
             "next_due_at_utc": result.get("due_at", ""),
-            "slot": "12:00 PM America/New_York",
+            "slot": "10:30 PM Asia/Kolkata",
             "last_upload_video_id": result.get("last_video_id"),
             "elapsed_hours_since_last_upload": result.get("elapsed_hours"),
         }
@@ -377,7 +378,7 @@ def main() -> int:
     if summary:
         with open(summary, "a", encoding="utf-8") as f:
             f.write(
-                f"### 🕯️ Algorithm Safety Pre-flight (Daily 12:00 ET slot)\n\n"
+                f"### 🕯️ Algorithm Safety Pre-flight (Daily 10:30 PM IST slot)\n\n"
                 f"{icon} — elapsed **{result['elapsed_hours']}h** since last upload "
                 f"(`{result['last_video_id']}`)\n\n> {result['reason']}\n"
             )

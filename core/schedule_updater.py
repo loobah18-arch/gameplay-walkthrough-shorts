@@ -2,12 +2,12 @@
 """
 Daily Slot Schedule Reporter & Workflow Cron Keeper.
 
-Shorts publish at a fixed slot, 12:00 PM America/New_York (±20 min), computed with
-zoneinfo so it holds across DST (17:00 UTC under EST, 16:00 UTC under EDT).
-This reports the next eligible slot from upload_history.json (one upload per ET
-day, never two within 20h). The workflow cron stays the fixed half-hourly
-'7,37 * * * *' check; the pre-flight gate lets through the run that starts in the
-window before the slot, so the cron never needs rewriting or drifts.
+Shorts publish at a fixed slot, 10:30 PM Asia/Kolkata (17:00 UTC every day;
+IST has no DST). This reports the next eligible slot from upload_history.json
+(one upload per IST day, never two within 20h). The workflow crons fire at
+22:20/22:27 IST plus catch-up fires at 22:37/23:07/23:37 IST; the pre-flight
+gate lets through the first run that starts in the window (10:20 PM IST to IST
+midnight catch-up), so the cron never needs rewriting or drifts.
 """
 import argparse
 import json
@@ -38,9 +38,9 @@ def calculate_next_schedule(
     now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """
-    Computes the next eligible daily slot (12:00 PM ET) as UTC, plus the fixed workflow cron.
-    `cron` is always the fixed half-hourly check; `slot_cron_utc` is that slot's UTC
-    minute/hour for reference only (it moves by an hour at DST changes).
+    Computes the next eligible daily slot (10:30 PM IST) as UTC, plus the fixed workflow cron.
+    `cron` is always the primary 22:20/22:27 IST check; `slot_cron_utc` is that slot's UTC
+    minute/hour for reference only (always 17:00 UTC; IST has no DST).
     buffer_minutes is kept for call compatibility and ignored: the slot is fixed.
     """
     now = now or datetime.now(timezone.utc)
@@ -65,19 +65,21 @@ def calculate_next_schedule(
     # Upload is due once the run window before this slot opens.
     run_opens = due_at - timedelta(minutes=publish_slot.earliest_lead_minutes())
     remaining_seconds = max(int(round((run_opens - now).total_seconds())), 0)
-    due_et = due_at.astimezone(publish_slot.ET)
+    due_ist = due_at.astimezone(publish_slot.IST)
 
     out = {
         "has_prior_upload": has_prior,
         "due_at": due_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "due_at_et": due_et.strftime("%Y-%m-%d %H:%M %Z"),
+        "due_at_ist": due_ist.strftime("%Y-%m-%d %H:%M %Z"),
+        "due_at_et": due_ist.strftime("%Y-%m-%d %H:%M %Z"),  # legacy alias
         "remaining_seconds": remaining_seconds,
         "is_due": now >= run_opens,
         "cron": FALLBACK_HOURLY_CRON,
         "slot_cron_utc": f"{due_at.minute} {due_at.hour} * * *",
         "reason": (
-            f"Next upload slot {due_et:%Y-%m-%d %H:%M %Z} = {due_at:%Y-%m-%d %H:%M UTC}; "
-            f"checked by the fixed cron '{FALLBACK_HOURLY_CRON}'."
+            f"Next upload slot {due_ist:%Y-%m-%d %H:%M %Z} = {due_at:%Y-%m-%d %H:%M UTC}; "
+            f"checked by the fixed crons '{publish_slot.WORKFLOW_CRON}', "
+            f"'{publish_slot.CATCHUP_CRON}', '{publish_slot.LAST_CATCHUP_CRON}'."
         ),
     }
     if published_at is not None:

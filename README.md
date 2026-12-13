@@ -8,8 +8,8 @@ Turns long gameplay walkthroughs (from your Google Drive folder) into vertical (
 - Renders a 1080x1920 letterbox Short with styled subtitles/question hook and quality checks (skips frozen/end-screen/menu/overlay/low-dialogue clips).
 - **No extra background music added by the repo** (original game audio is kept).
 - Uploads to YouTube when upload is enabled and YouTube OAuth secrets are valid.
-- Safety gates: fixed 12:00 PM ET slot window, one-per-ET-day / >=20h spacing, preflight/candle checks.
-- **Best upload time (self-tuning, passive)**: `core/upload_tuner.py`. Default stays the fixed 12:00 PM ET slot. It only changes the slot when confidently locked with enough evidence; any error / not enough data / `DISABLE_BEST_UPLOAD_TIME=true` => default slot (regular uploads not disturbed).
+- Safety gates: fixed **10:30 PM IST** slot (runs start 10:20 PM IST), one-per-IST-day / >=20h spacing, preflight/candle checks. If GitHub delivers a scheduled run late that night (before IST midnight), it still uploads that day's one Short as a catch-up.
+- The slot is fixed by owner choice; `core/upload_tuner.py` only records observations and no longer changes the slot.
 
 ## Setup (GitHub)
 - Repo variable: `GDRIVE_FOLDER_ID` = your Drive folder ID (folder shared as “Anyone with the link can view” is enough for listing; authenticated access is recommended for big files).
@@ -18,7 +18,7 @@ Turns long gameplay walkthroughs (from your Google Drive folder) into vertical (
 
 ## Run
 - Workflow: `.github/workflows/daily_walkthrough_short.yml`
-- Manual: Actions → “Daily 12:00 ET Walkthrough Cutscene Shorts Pipeline” → Run workflow
+- Manual: Actions → “Daily 10:30 PM IST Walkthrough Cutscene Shorts Pipeline” → Run workflow
   - `publish_to_youtube`: `true` to publish, `false` for artifact-only
   - `force_run`: `true` to bypass the spacing preflight for a manual test
 

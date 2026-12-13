@@ -24,8 +24,8 @@ WORKFLOW = ROOT / ".github" / "workflows" / "daily_walkthrough_short.yml"
 CLEAN_ENV = {k: v for k, v in os.environ.items()
              if not k.startswith(("SLOT_", "PUBLISH_SLOT", "PREFLIGHT_", "BLOCK_", "GITHUB_"))}
 
-WINTER = date(2026, 12, 4)   # EST: slot 17:00 UTC
-SUMMER = date(2027, 7, 15)   # EDT: slot 16:00 UTC
+WINTER = date(2026, 12, 4)   # slot 17:00 UTC (22:30 IST)
+SUMMER = date(2027, 7, 15)   # slot 17:00 UTC (IST has no DST)
 
 
 def utc(*a):
@@ -64,18 +64,19 @@ class _Env(unittest.TestCase):
 
 
 class TestEarlyWaitSeconds(_Env):
-    def test_up_to_3h_early_waits_for_window(self):
+    def test_up_to_125min_before_window_opens_waits(self):
+        # Window opens at slot-10 min (22:20 IST).
         for day in (WINTER, SUMMER):
             slot = publish_slot.slot_on(day)
-            self.assertEqual(publish_slot.early_wait_seconds(slot - timedelta(minutes=180)), 125 * 60)
-            self.assertEqual(publish_slot.early_wait_seconds(slot - timedelta(minutes=120)), 65 * 60)
-            self.assertEqual(publish_slot.early_wait_seconds(slot - timedelta(minutes=56)), 60)
+            self.assertEqual(publish_slot.early_wait_seconds(slot - timedelta(minutes=135)), 125 * 60)
+            self.assertEqual(publish_slot.early_wait_seconds(slot - timedelta(minutes=120)), 110 * 60)
+            self.assertEqual(publish_slot.early_wait_seconds(slot - timedelta(minutes=11)), 60)
 
-    def test_more_than_3h_early_or_in_window_does_not_wait(self):
+    def test_more_than_cap_before_window_or_in_window_does_not_wait(self):
         slot = publish_slot.slot_on(WINTER)
-        self.assertEqual(publish_slot.early_wait_seconds(slot - timedelta(minutes=181)), 0)
-        self.assertEqual(publish_slot.early_wait_seconds(slot - timedelta(minutes=55)), 0)
-        self.assertEqual(publish_slot.early_wait_seconds(slot - timedelta(minutes=20)), 0)
+        self.assertEqual(publish_slot.early_wait_seconds(slot - timedelta(minutes=136)), 0)
+        self.assertEqual(publish_slot.early_wait_seconds(slot - timedelta(minutes=10)), 0)
+        self.assertEqual(publish_slot.early_wait_seconds(slot - timedelta(minutes=3)), 0)
         self.assertEqual(publish_slot.early_wait_seconds(slot + timedelta(minutes=5)), 0)
 
     def test_cap_fits_gate_timeout(self):
@@ -91,21 +92,21 @@ class TestWaitForRunWindow(_Env):
         slot = publish_slot.slot_on(WINTER)
         with tempfile.TemporaryDirectory() as tmp:
             hist = write_hist(tmp, slot - timedelta(days=1, minutes=-3))
-            clock = FakeClock(slot - timedelta(minutes=170))
+            clock = FakeClock(slot - timedelta(minutes=120))
             with redirect_stdout(io.StringIO()):
                 res = wait_for_run_window(hist, now_fn=clock, sleep_fn=clock.sleep)
             self.assertIsNone(res)
-            self.assertAlmostEqual(clock.slept, 115 * 60, delta=1)
-            self.assertGreaterEqual(clock.now, slot - timedelta(minutes=55))
+            self.assertAlmostEqual(clock.slept, 110 * 60, delta=1)
+            self.assertGreaterEqual(clock.now, slot - timedelta(minutes=10))
             after = decide(history_path=hist, now=clock.now, state_file=Path(tmp) / "s.json")
             self.assertTrue(after["proceed"], after["reason"])
 
     def test_early_run_skips_at_once_when_already_published_today(self):
         slot = publish_slot.slot_on(WINTER)
         with tempfile.TemporaryDirectory() as tmp:
-            # Published today at 08:30 ET (manual run): no wait, skip.
+            # Published today at 19:00 IST (manual run): no wait, skip.
             hist = write_hist(tmp, slot - timedelta(hours=3, minutes=30))
-            clock = FakeClock(slot - timedelta(minutes=150))
+            clock = FakeClock(slot - timedelta(minutes=120))
             res = wait_for_run_window(hist, now_fn=clock, sleep_fn=clock.sleep)
             self.assertIsNotNone(res)
             self.assertFalse(res["proceed"])
@@ -135,7 +136,7 @@ class TestGateMain(_Env):
         return out.read_text(), d, w, buf.getvalue()
 
     SKIP = {"proceed": False, "elapsed_hours": 1.0, "last_video_id": "x", "remaining_seconds": 60,
-            "due_at": "", "next_cron": "7,37 * * * *", "reason": "⏳ Not yet"}
+            "due_at": "", "next_cron": "50,57 16 * * *", "reason": "⏳ Not yet"}
 
     def test_slot_run_is_never_bypassed(self):
         # Even if PREFLIGHT_BYPASS were somehow true, a slot run gets the full gate.
@@ -212,9 +213,9 @@ class TestWorkflowWiring(unittest.TestCase):
         self.assertNotIn("run_id", conc["group"])
         self.assertIs(conc["cancel-in-progress"], False)
 
-    def test_targeted_crons_cover_daily_slot_in_est_and_edt_without_all_day_checks(self):
+    def test_crons_are_ist_evening_primary_plus_catchup_only(self):
         crons = [c["cron"] for c in self.on["schedule"]]
-        self.assertEqual(crons, ["7,37 15,16 * * *"])
+        self.assertEqual(crons, ["50,57 16 * * *", "7,37 17 * * *", "7 18 * * *"])
         fires = []
         for c in crons:
             mins, hours = c.split()[:2]
@@ -222,16 +223,18 @@ class TestWorkflowWiring(unittest.TestCase):
             ms = [int(m) for m in mins.split(",")]
             self.assertTrue(all(m not in (0, 30) for m in ms), c)
             fires += [(h, m) for h in hs for m in ms]
-        self.assertLess(len(fires), 8)  # targeted, not all-day checkups
+        self.assertLess(len(fires), 8)  # evening only, no all-day checkups
+        # Every fire lands in the IST run window [22:20, IST midnight) and proceeds
+        # (assuming yesterday's upload): primary fires before the slot, the rest catch-up.
+        last = utc(2026, 12, 2, 17, 0)
         for day in (WINTER, SUMMER):
             slot = publish_slot.slot_on(day)
-            leads = [(slot - utc(day.year, day.month, day.day, h, m)).total_seconds() / 60 for h, m in fires]
-            in_window = [x for x in leads if publish_slot.latest_lead_minutes() <= x <= publish_slot.earliest_lead_minutes()]
-            self.assertTrue(in_window, (day, sorted(leads)))
-            # any early fire within 3h is either in the window or waits for it
-            for x in leads:
-                if 55 < x <= 180:
-                    self.assertGreater(publish_slot.early_wait_seconds(slot - timedelta(minutes=x)), 0)
+            offsets = [((utc(day.year, day.month, day.day, h, m) - slot).total_seconds() / 60) for h, m in fires]
+            self.assertEqual(offsets, [-10, -3, 7, 37, 67])
+            for off in offsets:
+                self.assertTrue(
+                    publish_slot.plan(slot + timedelta(minutes=off), last)["proceed"], (day, off)
+                )
 
 
 class TestNoDoublePublish(_Env):
@@ -241,30 +244,30 @@ class TestNoDoublePublish(_Env):
         with tempfile.TemporaryDirectory() as tmp:
             hist = write_hist(tmp, slot - timedelta(days=1))
             state = Path(tmp) / "s.json"
-            # Run A (cron) at slot-53: proceeds, waits for the slot, publishes.
-            a = decide(history_path=hist, now=slot - timedelta(minutes=53), state_file=state)
+            # Run A (primary cron) at slot-3: proceeds, waits for the slot, publishes.
+            a = decide(history_path=hist, now=slot - timedelta(minutes=3), state_file=state)
             self.assertTrue(a["proceed"], a["reason"])
-            clock = FakeClock(slot - timedelta(minutes=20))
+            clock = FakeClock(slot - timedelta(minutes=2))
             with redirect_stdout(io.StringIO()):
                 ok, why = publish_slot.wait_for_slot(hist, now_fn=clock, sleep_fn=clock.sleep)
             self.assertTrue(ok, why)
             write_hist(tmp, slot - timedelta(days=1), clock.now)  # the clipper records the publish
 
-            # Run B (slot_run dispatch) queued behind A: every entry point now refuses.
-            for t in (slot - timedelta(minutes=40), slot - timedelta(minutes=12), slot + timedelta(minutes=5)):
+            # Run B (catch-up fire) later the same night: every entry point now refuses.
+            for t in (slot - timedelta(minutes=3), slot + timedelta(minutes=5), slot + timedelta(minutes=37)):
                 b = decide(history_path=hist, now=t, state_file=state)
                 self.assertFalse(b["proceed"], t)
             self.assertIsNotNone(wait_for_run_window(hist, now_fn=lambda: slot - timedelta(hours=2)))
             ok2, why2 = publish_slot.wait_for_slot(hist, now_fn=lambda: slot + timedelta(minutes=2),
                                                    sleep_fn=lambda s: None)
             self.assertFalse(ok2)
-            self.assertIn("one upload per ET day", why2)
+            self.assertIn("one upload per IST day", why2)
 
     def test_next_day_slot_run_still_allowed(self):
         slot = publish_slot.slot_on(WINTER)
         with tempfile.TemporaryDirectory() as tmp:
             hist = write_hist(tmp, slot - timedelta(days=1, minutes=-2))
-            self.assertTrue(decide(history_path=hist, now=slot - timedelta(minutes=40),
+            self.assertTrue(decide(history_path=hist, now=slot - timedelta(minutes=3),
                                    state_file=Path(tmp) / "s.json")["proceed"])
 
 
