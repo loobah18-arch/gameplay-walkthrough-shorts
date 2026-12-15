@@ -64,17 +64,16 @@ class _Env(unittest.TestCase):
 
 
 class TestEarlyWaitSeconds(_Env):
-    def test_up_to_125min_before_window_opens_waits(self):
-        # Window opens at slot-10 min (22:20 IST).
+    def test_wait_is_until_window_open_capped_at_one_chunk(self):
+        # Window opens at slot-10 min (22:20 IST); one chunk is 240 min.
         for day in (WINTER, SUMMER):
             slot = publish_slot.slot_on(day)
-            self.assertEqual(publish_slot.early_wait_seconds(slot - timedelta(minutes=135)), 125 * 60)
+            self.assertEqual(publish_slot.early_wait_seconds(slot - timedelta(minutes=250)), 240 * 60)
             self.assertEqual(publish_slot.early_wait_seconds(slot - timedelta(minutes=120)), 110 * 60)
             self.assertEqual(publish_slot.early_wait_seconds(slot - timedelta(minutes=11)), 60)
 
-    def test_more_than_cap_before_window_or_in_window_does_not_wait(self):
+    def test_in_window_or_after_slot_does_not_wait(self):
         slot = publish_slot.slot_on(WINTER)
-        self.assertEqual(publish_slot.early_wait_seconds(slot - timedelta(minutes=136)), 0)
         self.assertEqual(publish_slot.early_wait_seconds(slot - timedelta(minutes=10)), 0)
         self.assertEqual(publish_slot.early_wait_seconds(slot - timedelta(minutes=3)), 0)
         self.assertEqual(publish_slot.early_wait_seconds(slot + timedelta(minutes=5)), 0)
@@ -101,25 +100,61 @@ class TestWaitForRunWindow(_Env):
             after = decide(history_path=hist, now=clock.now, state_file=Path(tmp) / "s.json")
             self.assertTrue(after["proceed"], after["reason"])
 
+    def test_early_run_beyond_one_chunk_chains_successor(self):
+        slot = publish_slot.slot_on(WINTER)
+        with tempfile.TemporaryDirectory() as tmp:
+            hist = write_hist(tmp, slot - timedelta(days=1))
+            clock = FakeClock(slot - timedelta(minutes=300))  # window opens in 290 min
+            calls = []
+            with redirect_stdout(io.StringIO()):
+                res = wait_for_run_window(
+                    hist, now_fn=clock, sleep_fn=clock.sleep,
+                    dispatch_fn=lambda: calls.append(1) or True,
+                )
+            self.assertIsNotNone(res)
+            self.assertFalse(res["proceed"])
+            self.assertIn("Chained", res["reason"])
+            self.assertEqual(calls, [1])
+            self.assertAlmostEqual(clock.slept, 240 * 60, delta=1)
+            self.assertEqual(clock.now, slot - timedelta(minutes=60))
+
+    def test_chain_dispatch_failure_is_reported_not_silent(self):
+        slot = publish_slot.slot_on(WINTER)
+        with tempfile.TemporaryDirectory() as tmp:
+            hist = write_hist(tmp, slot - timedelta(days=1))
+            clock = FakeClock(slot - timedelta(minutes=300))
+            with redirect_stdout(io.StringIO()):
+                res = wait_for_run_window(
+                    hist, now_fn=clock, sleep_fn=clock.sleep, dispatch_fn=lambda: False,
+                )
+            self.assertFalse(res["proceed"])
+            self.assertIn("FAILED", res["reason"])
+
     def test_early_run_skips_at_once_when_already_published_today(self):
         slot = publish_slot.slot_on(WINTER)
         with tempfile.TemporaryDirectory() as tmp:
-            # Published today at 19:00 IST (manual run): no wait, skip.
+            # Published today at 19:00 IST (manual run): no wait, no chain, skip.
             hist = write_hist(tmp, slot - timedelta(hours=3, minutes=30))
             clock = FakeClock(slot - timedelta(minutes=120))
-            res = wait_for_run_window(hist, now_fn=clock, sleep_fn=clock.sleep)
+            calls = []
+            res = wait_for_run_window(
+                hist, now_fn=clock, sleep_fn=clock.sleep,
+                dispatch_fn=lambda: calls.append(1) or True,
+            )
             self.assertIsNotNone(res)
             self.assertFalse(res["proceed"])
             self.assertEqual(clock.slept, 0)
+            self.assertEqual(calls, [])
 
-    def test_too_early_run_does_not_wait(self):
+    def test_run_within_one_chunk_waits_then_proceeds(self):
         slot = publish_slot.slot_on(WINTER)
         with tempfile.TemporaryDirectory() as tmp:
             hist = write_hist(tmp)
-            clock = FakeClock(slot - timedelta(minutes=200))
-            self.assertIsNone(wait_for_run_window(hist, now_fn=clock, sleep_fn=clock.sleep))
-            self.assertEqual(clock.slept, 0)
-            self.assertFalse(decide(history_path=hist, now=clock.now)["proceed"])
+            clock = FakeClock(slot - timedelta(minutes=200))  # opens in 190 min < chunk
+            with redirect_stdout(io.StringIO()):
+                self.assertIsNone(wait_for_run_window(hist, now_fn=clock, sleep_fn=clock.sleep))
+            self.assertAlmostEqual(clock.slept, 190 * 60, delta=1)
+            self.assertTrue(decide(history_path=hist, now=clock.now)["proceed"])
 
 
 class TestGateMain(_Env):
@@ -215,7 +250,7 @@ class TestWorkflowWiring(unittest.TestCase):
 
     def test_crons_are_ist_evening_primary_plus_catchup_only(self):
         crons = [c["cron"] for c in self.on["schedule"]]
-        self.assertEqual(crons, ["50,57 16 * * *", "7,37 17 * * *", "7 18 * * *"])
+        self.assertEqual(crons, ["57 2,8,14 * * *", "50,57 16 * * *", "7,37 17 * * *", "7 18 * * *"])
         fires = []
         for c in crons:
             mins, hours = c.split()[:2]
@@ -223,18 +258,23 @@ class TestWorkflowWiring(unittest.TestCase):
             ms = [int(m) for m in mins.split(",")]
             self.assertTrue(all(m not in (0, 30) for m in ms), c)
             fires += [(h, m) for h in hs for m in ms]
-        self.assertLess(len(fires), 8)  # evening only, no all-day checkups
-        # Every fire lands in the IST run window [22:20, IST midnight) and proceeds
-        # (assuming yesterday's upload): primary fires before the slot, the rest catch-up.
+        self.assertEqual(len(fires), 8)  # 3 chain starters + 5 evening fires
+        # Every evening fire lands in the IST run window [22:20, IST midnight) and
+        # proceeds (assuming yesterday's upload): primary fires before the slot,
+        # the rest catch-up. Starter fires are hours early: each starts the chain.
         last = utc(2026, 12, 2, 17, 0)
         for day in (WINTER, SUMMER):
             slot = publish_slot.slot_on(day)
             offsets = [((utc(day.year, day.month, day.day, h, m) - slot).total_seconds() / 60) for h, m in fires]
-            self.assertEqual(offsets, [-10, -3, 7, 37, 67])
-            for off in offsets:
+            evening = [x for x in offsets if -60 <= x <= 90]
+            self.assertEqual(evening, [-10, -3, 7, 37, 67])
+            for off in evening:
                 self.assertTrue(
                     publish_slot.plan(slot + timedelta(minutes=off), last)["proceed"], (day, off)
                 )
+            for off in offsets:
+                if off < -60:
+                    self.assertGreater(publish_slot.early_wait_seconds(slot + timedelta(minutes=off)), 0)
 
 
 class TestNoDoublePublish(_Env):

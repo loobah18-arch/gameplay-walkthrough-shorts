@@ -22,9 +22,13 @@ reporter and the clipper's wait-before-upload):
     (catch-up renders publish immediately, up to slot + catchup + tolerance).
 
 Workflow crons (UTC): primary fires at 16:50/16:57 (22:20/22:27 IST), then
-catch-up fires at 17:07/17:37 and 18:07 (22:37/23:07/23:37 IST). A slot run
-that arrives up to SLOT_EARLY_WAIT_MAX_MINUTES before the run window opens
-waits in the pre-flight gate for the window instead of skipping.
+catch-up fires at 17:07/17:37 and 18:07 (22:37/23:07/23:37 IST). Starter
+fires at 02:57/08:57/14:57 UTC (08:27/14:27/20:27 IST) exist because GitHub
+sometimes drops scheduled runs for days (observed Dec 12-14, 2026: no evening
+run arrived at all): a slot run that arrives before the window waits in the
+pre-flight gate for up to SLOT_EARLY_WAIT_MAX_MINUTES, then dispatches its own
+successor (workflow_dispatch, slot_run=true) and exits, chaining forward
+until a run lands in the window and proceeds.
 """
 
 import json
@@ -42,8 +46,9 @@ ET = IST  # legacy alias (the slot used to be noon America/New_York)
 WORKFLOW_CRON = "50,57 16 * * *"  # 22:20 / 22:27 IST primary fires
 CATCHUP_CRON = "7,37 17 * * *"  # 22:37 / 23:07 IST catch-up fires
 LAST_CATCHUP_CRON = "7 18 * * *"  # 23:37 IST final catch-up fire
+STARTER_CRON = "57 2,8,14 * * *"  # 08:27 / 14:27 / 20:27 IST chain starters
 EXTRA_CRON = CATCHUP_CRON  # legacy alias
-ALL_CRONS = (WORKFLOW_CRON, CATCHUP_CRON, LAST_CATCHUP_CRON)
+ALL_CRONS = (WORKFLOW_CRON, CATCHUP_CRON, LAST_CATCHUP_CRON, STARTER_CRON)
 MIN_GAP_HOURS = 20.0
 DEFAULT_SLOT = (22, 30)  # 10:30 PM IST
 
@@ -93,24 +98,24 @@ def publish_late_minutes() -> int:
 
 
 def early_wait_max_minutes() -> int:
-    """How long a slot run that arrives before the run window may wait in the gate.
-    The pre-flight gate job's timeout-minutes (140) must stay above this."""
-    return max(_env_int("SLOT_EARLY_WAIT_MAX_MINUTES", 125), 0)
+    """One wait chunk: how long an early slot run sleeps in the gate before
+    either the window opens or it chains a successor run. The pre-flight gate
+    job's timeout-minutes (330) must stay comfortably above this."""
+    return max(_env_int("SLOT_EARLY_WAIT_MAX_MINUTES", 240), 0)
 
 
 def early_wait_seconds(now: datetime) -> int:
     """
-    Seconds an early slot run should wait for today's run window to open.
-    0 when the window is already open/closed, or opens more than early_wait_max away.
+    Seconds an early slot run sleeps in the gate on this chunk: until the run
+    window opens, capped at one chunk (early_wait_max_minutes). 0 when the
+    window is already open.
     """
     now = _utc(now)
     opens = slot_for(now) - timedelta(minutes=earliest_lead_minutes())
     if now >= opens:
         return 0
     left = (opens - now).total_seconds()
-    if left > early_wait_max_minutes() * 60:
-        return 0
-    return int(math.ceil(left))
+    return int(math.ceil(min(left, early_wait_max_minutes() * 60)))
 
 
 def _utc(dt: datetime) -> datetime:

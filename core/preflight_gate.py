@@ -257,40 +257,81 @@ def _env_true(name: str, default: str = "") -> bool:
     return (os.environ.get(name, default) or default).strip().lower() in {"1", "true", "yes"}
 
 
+def _dispatch_successor() -> bool:
+    """Queue the next slot run (workflow_dispatch events triggered by the
+    GITHUB_TOKEN are exempt from GitHub's no-new-runs rule for token events)."""
+    import subprocess
+    repo = os.environ.get("GITHUB_REPOSITORY", "") or "loobah18-arch/gameplay-walkthrough-shorts"
+    ref = os.environ.get("GITHUB_REF_NAME", "") or "main"
+    try:
+        r = subprocess.run(
+            ["gh", "workflow", "run", "daily_walkthrough_short.yml",
+             "--repo", repo, "--ref", ref, "-f", "slot_run=true"],
+            capture_output=True, text=True, timeout=120,
+        )
+        if r.returncode != 0:
+            print(f"⚠️ Chain dispatch failed ({r.returncode}): {(r.stderr or r.stdout).strip()[:300]}", flush=True)
+            return False
+        print("🔗 Chained successor slot run dispatched.", flush=True)
+        return True
+    except Exception as exc:
+        print(f"⚠️ Chain dispatch failed ({exc}); relying on cron starter fires.", flush=True)
+        return False
+
+
 def wait_for_run_window(
     history_path=DEFAULT_HISTORY,
     now_fn=lambda: datetime.now(timezone.utc),
     sleep_fn=None,
+    dispatch_fn=None,
 ) -> Optional[Dict[str, Any]]:
     """
-    Early slot run: when the run window before today's slot opens within
-    SLOT_EARLY_WAIT_MAX_MINUTES, sleep until it opens instead of skipping.
-    Before waiting, the spacing/history rules are checked as of the window opening, so a run
-    that could not proceed anyway (already published today, < 20h) skips at once.
-    Returns a skip result in that case, otherwise None (caller then runs the normal decide()).
+    Early slot run: sleep in the gate until the run window opens. One chunk is
+    capped (SLOT_EARLY_WAIT_MAX_MINUTES, default 240) so the job stays well
+    inside its timeout; if the window still has not opened after the chunk,
+    dispatch a successor slot run (the chain) and skip, instead of dying like
+    the old >125-min-early stray runs did. GitHub dropped every scheduled run
+    for ~2 days in Dec 2026 — the chain makes any single delivered run
+    (starter cron, stray, or manual dispatch) sufficient to guarantee tonight.
+    Before waiting, spacing is checked as of the window opening: a run that
+    could not proceed anyway (already published today) skips at once and ends
+    the chain. Returns a skip result in those cases, else None (decide() runs).
     """
     import time as _time
     sleep_fn = sleep_fn or _time.sleep
+    dispatch_fn = dispatch_fn or _dispatch_successor
     now = now_fn()
     wait_s = publish_slot.early_wait_seconds(now)
     if wait_s <= 0:
         return None
-    opens = now + timedelta(seconds=wait_s)
+    opens = publish_slot.slot_for(now) - timedelta(minutes=publish_slot.earliest_lead_minutes())
     pre = decide(history_path=history_path, now=opens, youtube_client=None)
     if not pre.get("proceed"):
         return pre
     slot = publish_slot.slot_for(opens)
+    chunk_end = now + timedelta(seconds=wait_s)
     print(
-        f"⏳ Early slot run: waiting {wait_s / 60:.1f} min for the run window to open at "
-        f"{opens.astimezone(publish_slot.IST):%H:%M IST} (slot {slot.astimezone(publish_slot.IST):%H:%M IST}).",
+        f"⏳ Early slot run: waiting {wait_s / 60:.1f} min in the gate (window opens "
+        f"{opens.astimezone(publish_slot.IST):%H:%M IST}, slot {slot.astimezone(publish_slot.IST):%H:%M IST}).",
         flush=True,
     )
     while True:
         now = now_fn()
-        left = (opens - now).total_seconds()
+        left = (chunk_end - now).total_seconds()
         if left <= 0:
             break
         sleep_fn(min(left, 300.0))
+    if now_fn() < opens:
+        dispatched = dispatch_fn()
+        return {
+            **pre,
+            "proceed": False,
+            "reason": (
+                f"⏳ Chained: waited one chunk toward the {opens.astimezone(publish_slot.IST):%H:%M IST} "
+                f"window; successor slot run {'dispatched' if dispatched else 'dispatch FAILED'} "
+                f"to continue the chain. Next slot {pre.get('due_at', '')}."
+            ),
+        }
     return None
 
 

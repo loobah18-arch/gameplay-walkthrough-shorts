@@ -4,10 +4,16 @@ on:
   schedule:
     # Fixed slot: 10:30 PM Asia/Kolkata every day (17:00 UTC; IST has no DST).
     # Runs start at 10:20 PM IST; the clipper renders, then waits for the slot.
-    # GitHub often delivers/drops scheduled runs hours late, so catch-up fires
-    # follow later that night: the gate accepts any start from 10:20 PM IST to
-    # IST midnight when nothing is published on that IST day yet (one upload
-    # per IST day, never two within 20h, remains enforced for every fire).
+    # GitHub sometimes drops scheduled runs for days (Dec 12-14, 2026: no
+    # evening run arrived at all), so reliability comes from a self-relaunching
+    # chain, not from any single cron: starter fires start the chain, and an
+    # early slot run waits in the gate up to 240 min, then dispatches its own
+    # successor (slot_run=true) and exits — chaining forward until a run lands
+    # in the window. Catch-up fires also cover late-evening deliveries: the
+    # gate accepts any start from 10:20 PM IST to IST midnight when nothing is
+    # published on that IST day yet (one upload per IST day, never two within
+    # 20h, remains enforced for every fire).
+    - cron: '57 2,8,14 * * *'  # 08:27 / 14:27 / 20:27 IST (chain starters)
     - cron: '50,57 16 * * *'  # 22:20 / 22:27 IST (primary)
     - cron: '7,37 17 * * *'   # 22:37 / 23:07 IST (catch-up)
     - cron: '7 18 * * *'      # 23:37 IST (last catch-up)
@@ -58,9 +64,9 @@ jobs:
   preflight_gate:
     name: 🕯️ Algorithm Safety Pre-flight Gate (Zero-Sleep)
     runs-on: ubuntu-latest
-    # Targeted slot check. A scheduled slot run may wait for the run window to open
-    # (up to ~125 min) so a dropped/early fire can still catch the 12:00 ET slot.
-    timeout-minutes: 140
+    # An early slot run waits in chunks of up to 240 min here, then chains a
+    # successor run; timeout must stay comfortably above one chunk + setup.
+    timeout-minutes: 330
 
     outputs:
       proceed: ${{ steps.gate.outputs.proceed }}
@@ -91,7 +97,10 @@ jobs:
           SLOT_RUN: ${{ github.event_name == 'schedule' || inputs.slot_run == true }}
           PREFLIGHT_BYPASS: ${{ github.event_name != 'schedule' && inputs.slot_run != true }}
           SLOT_EARLY_WAIT: 'true'
-          SLOT_EARLY_WAIT_MAX_MINUTES: '125'
+          SLOT_EARLY_WAIT_MAX_MINUTES: '240'
+          # Gate chains its own successor (workflow_dispatch slot_run=true) when
+          # the window is more than one wait-chunk away.
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID || secrets.CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET || secrets.CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN || secrets.REFRESH_TOKEN }}
