@@ -3,20 +3,14 @@ name: ⏰ Daily 10:30 PM IST Walkthrough Cutscene Shorts Pipeline
 on:
   schedule:
     # Fixed slot: 10:30 PM Asia/Kolkata every day (17:00 UTC; IST has no DST).
-    # Runs start at 10:20 PM IST; the clipper renders, then waits for the slot.
-    # GitHub sometimes drops scheduled runs for days (Dec 12-14, 2026: no
-    # evening run arrived at all), so reliability comes from a self-relaunching
-    # chain, not from any single cron: starter fires start the chain, and an
-    # early slot run waits in the gate up to 240 min, then dispatches its own
-    # successor (slot_run=true) and exits — chaining forward until a run lands
-    # in the window. Catch-up fires also cover late-evening deliveries: the
-    # gate accepts any start from 10:20 PM IST to IST midnight when nothing is
-    # published on that IST day yet (one upload per IST day, never two within
-    # 20h, remains enforced for every fire).
-    - cron: '57 2,8,14 * * *'  # 08:27 / 14:27 / 20:27 IST (chain starters)
-    - cron: '50,57 16 * * *'  # 22:20 / 22:27 IST (primary)
-    - cron: '7,37 17 * * *'   # 22:37 / 23:07 IST (catch-up)
-    - cron: '7 18 * * *'      # 23:37 IST (last catch-up)
+    # Copied from roblox-auto-shorts + anidoc-ai-automation, which never miss:
+    # frequent cheap check-ups, a 12h late grace, and an exact_due_timer job
+    # (below) that sleeps until the render release and relaunches the pipeline.
+    # The gate lets a run render from 9:00 PM IST (90-min lead, holds the
+    # upload to 10:30 PM) or catch up up to 12h after the slot. One upload per
+    # IST day / never two within 20h is enforced for every fire.
+    - cron: '37 */2 * * *'                  # backstop check-up every 2 hours
+    - cron: '7,17,27,37,47,57 16,17,18 * * *'  # evening check-ups every 10 min (22:07-00:57 IST)
 
   workflow_dispatch:
     inputs:
@@ -35,7 +29,7 @@ on:
           - 'cyberpunk_2077'
           - 'the_last_of_us'
       slot_run:
-        description: 'Slot run: behave exactly like a scheduled run (10:30 PM IST slot window, wait for the slot, all gates). Dispatch between 20:15 and 23:59 IST. Overrides force_run.'
+        description: 'Slot run: behave exactly like a scheduled run (10:30 PM IST slot gates; the timer relaunches it at the release if dispatched early). Overrides force_run.'
         required: false
         default: false
         type: boolean
@@ -64,12 +58,12 @@ jobs:
   preflight_gate:
     name: 🕯️ Algorithm Safety Pre-flight Gate (Zero-Sleep)
     runs-on: ubuntu-latest
-    # An early slot run waits in chunks of up to 240 min here, then chains a
-    # successor run; timeout must stay comfortably above one chunk + setup.
-    timeout-minutes: 330
+    # Pure instant decision, never sleeps (the exact_due_timer job waits).
+    timeout-minutes: 60
 
     outputs:
       proceed: ${{ steps.gate.outputs.proceed }}
+      remaining_seconds: ${{ steps.gate.outputs.remaining_seconds }}
       due_at: ${{ steps.gate.outputs.due_at }}
       next_cron: ${{ steps.gate.outputs.next_cron }}
 
@@ -96,11 +90,6 @@ jobs:
           # manual dispatches bypass it.
           SLOT_RUN: ${{ github.event_name == 'schedule' || inputs.slot_run == true }}
           PREFLIGHT_BYPASS: ${{ github.event_name != 'schedule' && inputs.slot_run != true }}
-          SLOT_EARLY_WAIT: 'true'
-          SLOT_EARLY_WAIT_MAX_MINUTES: '240'
-          # Gate chains its own successor (workflow_dispatch slot_run=true) when
-          # the window is more than one wait-chunk away.
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID || secrets.CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET || secrets.CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN || secrets.REFRESH_TOKEN }}
@@ -108,13 +97,50 @@ jobs:
           set -euo pipefail
           python3 core/preflight_gate.py
 
+  # Copied from anidoc-ai-automation: when the gate skips because the release
+  # is still ahead, this job sleeps until then (capped per job; a too-long
+  # wait still dispatches, and that run's own timer continues the countdown)
+  # and relaunches the pipeline as a slot run. One timer at a time: a newer
+  # check-up replaces this job's group pending timer.
+  exact_due_timer:
+    name: ⏱️ Exact-Due Timer (sleep until release, then dispatch)
+    needs: preflight_gate
+    if: needs.preflight_gate.outputs.proceed == 'false' && needs.preflight_gate.outputs.remaining_seconds != '' && fromJSON(needs.preflight_gate.outputs.remaining_seconds) > 0
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    permissions:
+      actions: write
+    concurrency:
+      group: gameplay-exact-due-timer
+      cancel-in-progress: true
+    steps:
+      - name: Sleep until due (${{ needs.preflight_gate.outputs.due_at }})
+        run: |
+          REM=${{ needs.preflight_gate.outputs.remaining_seconds }}
+          WAIT=$(( REM + 60 ))
+          MAX_SLEEP=20400
+          if [ "$WAIT" -gt "$MAX_SLEEP" ]; then
+            echo "Remaining wait (${WAIT}s) exceeds 5.6h runner cap. Sleeping ${MAX_SLEEP}s then dispatching (the dispatched run's timer continues)..."
+            sleep "$MAX_SLEEP"
+          else
+            echo "Sleeping ${WAIT}s until ${{ needs.preflight_gate.outputs.due_at }} (+60s margin)..."
+            [ "$WAIT" -gt 0 ] && sleep "$WAIT" || true
+          fi
+      - name: Dispatch the pipeline now
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh workflow run daily_walkthrough_short.yml \
+            --repo "${{ github.repository }}" --ref "${{ github.ref_name }}" \
+            -f slot_run=true
+
   daily_walkthrough_short:
     name: 🎮 Daily Slot Autonomous Cutscene Clipper
     needs: preflight_gate
     if: needs.preflight_gate.outputs.proceed == 'true'
     runs-on: ubuntu-latest
-    # Starts at 10:20 PM IST, renders, waits for the 10:30 PM IST slot, then uploads.
-    # Late catch-up starts (after the slot, before IST midnight) upload as soon as rendered.
+    # Renders from the 9:00 PM IST release, waits for the 10:30 PM IST slot, then uploads.
+    # Late catch-up starts (within 12h after the slot) upload as soon as rendered.
     # Source videos come from public Google Drive; no YouTube download cookies/PO tokens are used.
     # Failed source/render attempts retry with cooldown; timeout covers MAX_RETRY_ATTEMPTS.
     timeout-minutes: 240
@@ -170,7 +196,7 @@ jobs:
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET || secrets.CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN || secrets.REFRESH_TOKEN }}
           JOB_DEADLINE_MINUTES: ${{ vars.JOB_DEADLINE_MINUTES || '32' }}
-          # Slot runs (scheduled, or dispatch with slot_run=true) hold the upload for the
+          # Slot runs (scheduled, timer-dispatched, or slot_run=true) hold the upload for the
           # 10:30 PM Asia/Kolkata slot (catch-up renders publish immediately after it).
           SLOT_WAIT: ${{ github.event_name == 'schedule' || inputs.slot_run == true }}
           MIN_SOURCE_HEIGHT: ${{ vars.MIN_SOURCE_HEIGHT || '360' }}

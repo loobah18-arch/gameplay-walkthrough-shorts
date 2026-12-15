@@ -6,8 +6,9 @@ Shorts publish at a fixed slot, 10:30 PM Asia/Kolkata (17:00 UTC every day;
 IST has no DST). This reports the next eligible slot from upload_history.json
 (one upload per IST day, never two within 20h). The workflow crons fire at
 22:20/22:27 IST plus catch-up fires at 22:37/23:07/23:37 IST; the pre-flight
-gate lets through the first run that starts in the window (10:20 PM IST to IST
-midnight catch-up), so the cron never needs rewriting or drifts.
+gate lets through the first run at/after the render release or within the 12h
+late grace, and its exact_due_timer job relaunches a run at the release, so
+the cron never needs rewriting or drifts.
 """
 import argparse
 import json
@@ -39,7 +40,7 @@ def calculate_next_schedule(
 ) -> Dict[str, Any]:
     """
     Computes the next eligible daily slot (10:30 PM IST) as UTC, plus the fixed workflow cron.
-    `cron` is always the primary 22:20/22:27 IST check; `slot_cron_utc` is that slot's UTC
+    `cron` is always the evening check-up cluster; `slot_cron_utc` is that slot's UTC
     minute/hour for reference only (always 17:00 UTC; IST has no DST).
     buffer_minutes is kept for call compatibility and ignored: the slot is fixed.
     """
@@ -78,8 +79,8 @@ def calculate_next_schedule(
         "slot_cron_utc": f"{due_at.minute} {due_at.hour} * * *",
         "reason": (
             f"Next upload slot {due_ist:%Y-%m-%d %H:%M %Z} = {due_at:%Y-%m-%d %H:%M UTC}; "
-            f"checked by the fixed crons '{publish_slot.WORKFLOW_CRON}', "
-            f"'{publish_slot.CATCHUP_CRON}', '{publish_slot.LAST_CATCHUP_CRON}'."
+            f"checked by the fixed crons '{publish_slot.BACKSTOP_CRON}', "
+            f"'{publish_slot.WORKFLOW_CRON}' plus the exact-due timer."
         ),
     }
     if published_at is not None:

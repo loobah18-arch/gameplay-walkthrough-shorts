@@ -51,29 +51,29 @@ class TestSlotTimes(unittest.TestCase):
         self.assertTrue(ok)  # 23.75h and a new IST day
 
     def test_run_window_and_catchup(self):
-        # Slot 22:30 IST = 17:00 UTC. Primary window opens 22:20 IST (16:50 UTC);
-        # catch-up starts are accepted until IST midnight (18:30 UTC exclusive).
+        # Roblox-auto-shorts model: render release 90 min before the slot
+        # (21:00 IST = 15:30 UTC), then a 12h late grace after the slot.
         last = utc(2026, 12, 2, 17, 5)
         for now, expect in [
-            (utc(2026, 12, 3, 16, 37), False),  # 22:07 IST: before the window
-            (utc(2026, 12, 3, 16, 50), True),   # 22:20 IST: window opens
-            (utc(2026, 12, 3, 16, 57), True),   # 22:27 IST: second primary fire
+            (utc(2026, 12, 3, 15, 29), False),  # 20:59 IST: 91 min before slot, too early
+            (utc(2026, 12, 3, 15, 30), True),   # 21:00 IST: render release opens
+            (utc(2026, 12, 3, 16, 57), True),   # 22:27 IST
             (utc(2026, 12, 3, 17, 0), True),    # 22:30 IST: at the slot
-            (utc(2026, 12, 3, 17, 7), True),    # 22:37 IST: catch-up
             (utc(2026, 12, 3, 17, 37), True),   # 23:07 IST: catch-up
-            (utc(2026, 12, 3, 18, 7), True),    # 23:37 IST: last catch-up fire
-            (utc(2026, 12, 3, 18, 29), True),   # 23:59 IST: still catch-up
-            (utc(2026, 12, 3, 18, 30), False),  # 00:00 IST next day: too early for its slot
-            (utc(2026, 12, 3, 19, 7), False),
+            (utc(2026, 12, 3, 23, 0), True),    # 04:30 IST next day: within 12h grace
+            (utc(2026, 12, 4, 5, 0), True),     # slot+12h exactly: last catch-up instant
+            (utc(2026, 12, 4, 5, 1), False),    # grace closed; next release is hours away
+            (utc(2026, 12, 4, 5, 56), False),   # the Dec-13-style morning stray: skip cheaply
         ]:
             self.assertEqual(publish_slot.plan(now, last)["proceed"], expect, now)
 
     def test_run_window_same_in_summer(self):
         last = utc(2026, 7, 14, 17, 3)
-        self.assertFalse(publish_slot.plan(utc(2026, 7, 15, 16, 37), last)["proceed"])
-        self.assertTrue(publish_slot.plan(utc(2026, 7, 15, 16, 50), last)["proceed"])
+        self.assertFalse(publish_slot.plan(utc(2026, 7, 15, 15, 29), last)["proceed"])
+        self.assertTrue(publish_slot.plan(utc(2026, 7, 15, 15, 37), last)["proceed"])
         self.assertTrue(publish_slot.plan(utc(2026, 7, 15, 17, 37), last)["proceed"])  # catch-up
-        self.assertFalse(publish_slot.plan(utc(2026, 7, 15, 18, 37), last)["proceed"])
+        self.assertTrue(publish_slot.plan(utc(2026, 7, 15, 23, 7), last)["proceed"])   # 04:37 IST, grace
+        self.assertFalse(publish_slot.plan(utc(2026, 7, 16, 5, 37), last)["proceed"])  # grace closed
 
     def test_one_per_ist_day(self):
         # Published 11:00 IST on Dec 3 (05:30 UTC): Dec 3 slot is blocked, Dec 4 is next.
@@ -99,24 +99,24 @@ class TestSlotTimes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             hist = write_hist(tmp, utc(2026, 12, 2, 17, 0))
             self.assertFalse(decide(history_path=hist, now=utc(2026, 12, 3, 12, 30))["proceed"])
-            self.assertFalse(decide(history_path=hist, now=utc(2026, 12, 3, 16, 37))["proceed"])
+            self.assertFalse(decide(history_path=hist, now=utc(2026, 12, 3, 15, 29))["proceed"])
             r = decide(history_path=hist, now=utc(2026, 12, 3, 16, 57))
             self.assertTrue(r["proceed"])
             self.assertEqual(r["due_at"], "2026-12-03T17:00:00Z")
-            self.assertEqual(r["next_cron"], "50,57 16 * * *")
+            self.assertEqual(r["next_cron"], "7,17,27,37,47,57 16,17,18 * * *")
             # Late catch-up that night still proceeds.
             self.assertTrue(decide(history_path=hist, now=utc(2026, 12, 3, 17, 37))["proceed"])
             # Summer is identical (IST has no DST).
             hist = write_hist(tmp, utc(2026, 7, 14, 17, 10))
             self.assertTrue(decide(history_path=hist, now=utc(2026, 7, 15, 16, 57))["proceed"])
             self.assertTrue(decide(history_path=hist, now=utc(2026, 7, 15, 17, 37))["proceed"])
-            self.assertFalse(decide(history_path=hist, now=utc(2026, 7, 15, 18, 37))["proceed"])
+            self.assertTrue(decide(history_path=hist, now=utc(2026, 7, 15, 18, 37))["proceed"])
 
     def test_preflight_slot_mode_without_history_keeps_window(self):
         with tempfile.TemporaryDirectory() as tmp:
             hist = write_hist(tmp, None)
             self.assertFalse(decide(history_path=hist, now=utc(2026, 12, 3, 9, 7))["proceed"])
-            self.assertTrue(decide(history_path=hist, now=utc(2026, 12, 3, 16, 57))["proceed"])
+            self.assertTrue(decide(history_path=hist, now=utc(2026, 12, 3, 15, 37))["proceed"])
             self.assertTrue(decide(history_path=hist, now=utc(2026, 12, 3, 17, 37))["proceed"])
 
     def test_schedule_updater_ist_slot_never_moves(self):
@@ -125,7 +125,7 @@ class TestSlotTimes(unittest.TestCase):
             info = calculate_next_schedule(history_path=hist, now=utc(2027, 3, 13, 20, 0))
             self.assertEqual(info["due_at"], "2027-03-14T17:00:00Z")
             self.assertEqual(info["slot_cron_utc"], "0 17 * * *")
-            self.assertEqual(info["cron"], "50,57 16 * * *")
+            self.assertEqual(info["cron"], "7,17,27,37,47,57 16,17,18 * * *")
 
     def test_candle_gate_layer0_matches_rule(self):
         self.assertEqual(MIN_UPLOAD_SPACING_HOURS, 20.0)
@@ -156,17 +156,17 @@ class TestSlotTimes(unittest.TestCase):
     def test_wait_for_slot_refuses_too_late_or_repeat_but_allows_catchup(self):
         with tempfile.TemporaryDirectory() as tmp:
             hist = write_hist(tmp, utc(2026, 12, 2, 17, 0))
-            # Catch-up renders publish immediately, up to slot+110 min (00:20 IST).
+            # Catch-up renders publish immediately, up to slot+12h (roblox grace).
             ok, why = publish_slot.wait_for_slot(hist, now_fn=lambda: utc(2026, 12, 3, 17, 19), sleep_fn=lambda s: None)
             self.assertTrue(ok, why)
-            ok, why = publish_slot.wait_for_slot(hist, now_fn=lambda: utc(2026, 12, 3, 18, 40), sleep_fn=lambda s: None)
-            self.assertTrue(ok, why)  # slot+100 min
-            ok, _ = publish_slot.wait_for_slot(hist, now_fn=lambda: utc(2026, 12, 3, 18, 51), sleep_fn=lambda s: None)
-            self.assertFalse(ok)  # slot+111 min: publish window closed
+            ok, why = publish_slot.wait_for_slot(hist, now_fn=lambda: utc(2026, 12, 4, 4, 40), sleep_fn=lambda s: None)
+            self.assertTrue(ok, why)  # slot+700 min (04:10 IST)
+            ok, _ = publish_slot.wait_for_slot(hist, now_fn=lambda: utc(2026, 12, 4, 5, 1), sleep_fn=lambda s: None)
+            self.assertFalse(ok)  # slot+721 min: grace closed (too early for next slot)
             # Render crossing IST midnight belongs to yesterday's catch-up.
             ok, why = publish_slot.wait_for_slot(hist, now_fn=lambda: utc(2026, 12, 3, 18, 35), sleep_fn=lambda s: None)
             self.assertTrue(ok, why)  # 00:05 IST Dec 4
-            # Too early for today's slot.
+            # Too early for today's slot (render done >150 min before it).
             ok, _ = publish_slot.wait_for_slot(hist, now_fn=lambda: utc(2026, 12, 3, 14, 0), sleep_fn=lambda s: None)
             self.assertFalse(ok)
             # History already shows today's publish (another run got there first).
@@ -204,8 +204,8 @@ class TestSlotTimes(unittest.TestCase):
             self.assertEqual(clock[0], utc(2027, 3, 14, 17, 0))
 
     def test_render_deadline_capped_by_slot(self):
-        # 16:57 UTC (slot-3), publish deadline slot+110, 10 min margin -> 103 min.
-        self.assertEqual(publish_slot.render_deadline_seconds(utc(2026, 12, 3, 16, 57)), 103 * 60)
+        # 16:57 UTC (slot-3), publish deadline slot+720, 10 min margin -> 713 min.
+        self.assertEqual(publish_slot.render_deadline_seconds(utc(2026, 12, 3, 16, 57)), 713 * 60)
 
 
 class TestPhoneWait(unittest.TestCase):

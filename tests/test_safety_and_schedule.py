@@ -29,7 +29,7 @@ class TestSafetyAndSchedule(unittest.TestCase):
             self.assertEqual(res["elapsed_hours"], 10.0)
             self.assertGreater(res["remaining_seconds"], 0)
             # The cron is the fixed evening check; it never drifts with the last upload.
-            self.assertEqual(res["next_cron"], "50,57 16 * * *")
+            self.assertEqual(res["next_cron"], "7,17,27,37,47,57 16,17,18 * * *")
             # Last upload 02:00 UTC (07:30 IST 11-26); today's slot is the same IST day -> next slot 11-27
             self.assertEqual(res["due_at"], "2026-11-27T17:00:00Z")
 
@@ -76,11 +76,11 @@ class TestSafetyAndSchedule(unittest.TestCase):
             wf.write_text("on:\n  schedule:\n    - cron: '0 * * * *'\n")
 
             info = calculate_next_schedule(history_path=hist, now=now)
-            self.assertEqual(info["cron"], "50,57 16 * * *")
+            self.assertEqual(info["cron"], "7,17,27,37,47,57 16,17,18 * * *")
             self.assertEqual(info["due_at"], "2026-11-26T17:00:00Z")   # 22:30 IST
             self.assertEqual(info["slot_cron_utc"], "0 17 * * *")
             self.assertTrue(update_workflow_cron(wf, info["cron"]))
-            self.assertIn("- cron: '50,57 16 * * *'", wf.read_text())
+            self.assertIn("- cron: '7,17,27,37,47,57 16,17,18 * * *'", wf.read_text())
             self.assertFalse(update_workflow_cron(wf, info["cron"]))
 
     def test_candle_gate_layers(self):

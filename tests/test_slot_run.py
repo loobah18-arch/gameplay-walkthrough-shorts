@@ -17,7 +17,7 @@ from unittest.mock import patch
 import yaml
 
 from core import preflight_gate, publish_slot
-from core.preflight_gate import decide, wait_for_run_window
+from core.preflight_gate import decide
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "daily_walkthrough_short.yml"
@@ -63,136 +63,38 @@ class _Env(unittest.TestCase):
         self._env.stop()
 
 
-class TestEarlyWaitSeconds(_Env):
-    def test_wait_is_until_window_open_capped_at_one_chunk(self):
-        # Window opens at slot-10 min (22:20 IST); one chunk is 240 min.
-        for day in (WINTER, SUMMER):
-            slot = publish_slot.slot_on(day)
-            self.assertEqual(publish_slot.early_wait_seconds(slot - timedelta(minutes=250)), 240 * 60)
-            self.assertEqual(publish_slot.early_wait_seconds(slot - timedelta(minutes=120)), 110 * 60)
-            self.assertEqual(publish_slot.early_wait_seconds(slot - timedelta(minutes=11)), 60)
-
-    def test_in_window_or_after_slot_does_not_wait(self):
-        slot = publish_slot.slot_on(WINTER)
-        self.assertEqual(publish_slot.early_wait_seconds(slot - timedelta(minutes=10)), 0)
-        self.assertEqual(publish_slot.early_wait_seconds(slot - timedelta(minutes=3)), 0)
-        self.assertEqual(publish_slot.early_wait_seconds(slot + timedelta(minutes=5)), 0)
-
-    def test_cap_fits_gate_timeout(self):
-        wf = yaml.safe_load(WORKFLOW.read_text())
-        gate_timeout = wf["jobs"]["preflight_gate"]["timeout-minutes"]
-        cap = int(wf["jobs"]["preflight_gate"]["steps"][-1]["env"]["SLOT_EARLY_WAIT_MAX_MINUTES"])
-        self.assertEqual(cap, publish_slot.early_wait_max_minutes())
-        self.assertGreaterEqual(gate_timeout, cap + 10)  # checkout/setup/pip headroom
-
-
-class TestWaitForRunWindow(_Env):
-    def test_early_run_waits_then_proceeds(self):
-        slot = publish_slot.slot_on(WINTER)
-        with tempfile.TemporaryDirectory() as tmp:
-            hist = write_hist(tmp, slot - timedelta(days=1, minutes=-3))
-            clock = FakeClock(slot - timedelta(minutes=120))
-            with redirect_stdout(io.StringIO()):
-                res = wait_for_run_window(hist, now_fn=clock, sleep_fn=clock.sleep)
-            self.assertIsNone(res)
-            self.assertAlmostEqual(clock.slept, 110 * 60, delta=1)
-            self.assertGreaterEqual(clock.now, slot - timedelta(minutes=10))
-            after = decide(history_path=hist, now=clock.now, state_file=Path(tmp) / "s.json")
-            self.assertTrue(after["proceed"], after["reason"])
-
-    def test_early_run_beyond_one_chunk_chains_successor(self):
-        slot = publish_slot.slot_on(WINTER)
-        with tempfile.TemporaryDirectory() as tmp:
-            hist = write_hist(tmp, slot - timedelta(days=1))
-            clock = FakeClock(slot - timedelta(minutes=300))  # window opens in 290 min
-            calls = []
-            with redirect_stdout(io.StringIO()):
-                res = wait_for_run_window(
-                    hist, now_fn=clock, sleep_fn=clock.sleep,
-                    dispatch_fn=lambda: calls.append(1) or True,
-                )
-            self.assertIsNotNone(res)
-            self.assertFalse(res["proceed"])
-            self.assertIn("Chained", res["reason"])
-            self.assertEqual(calls, [1])
-            self.assertAlmostEqual(clock.slept, 240 * 60, delta=1)
-            self.assertEqual(clock.now, slot - timedelta(minutes=60))
-
-    def test_chain_dispatch_failure_is_reported_not_silent(self):
-        slot = publish_slot.slot_on(WINTER)
-        with tempfile.TemporaryDirectory() as tmp:
-            hist = write_hist(tmp, slot - timedelta(days=1))
-            clock = FakeClock(slot - timedelta(minutes=300))
-            with redirect_stdout(io.StringIO()):
-                res = wait_for_run_window(
-                    hist, now_fn=clock, sleep_fn=clock.sleep, dispatch_fn=lambda: False,
-                )
-            self.assertFalse(res["proceed"])
-            self.assertIn("FAILED", res["reason"])
-
-    def test_early_run_skips_at_once_when_already_published_today(self):
-        slot = publish_slot.slot_on(WINTER)
-        with tempfile.TemporaryDirectory() as tmp:
-            # Published today at 19:00 IST (manual run): no wait, no chain, skip.
-            hist = write_hist(tmp, slot - timedelta(hours=3, minutes=30))
-            clock = FakeClock(slot - timedelta(minutes=120))
-            calls = []
-            res = wait_for_run_window(
-                hist, now_fn=clock, sleep_fn=clock.sleep,
-                dispatch_fn=lambda: calls.append(1) or True,
-            )
-            self.assertIsNotNone(res)
-            self.assertFalse(res["proceed"])
-            self.assertEqual(clock.slept, 0)
-            self.assertEqual(calls, [])
-
-    def test_run_within_one_chunk_waits_then_proceeds(self):
-        slot = publish_slot.slot_on(WINTER)
-        with tempfile.TemporaryDirectory() as tmp:
-            hist = write_hist(tmp)
-            clock = FakeClock(slot - timedelta(minutes=200))  # opens in 190 min < chunk
-            with redirect_stdout(io.StringIO()):
-                self.assertIsNone(wait_for_run_window(hist, now_fn=clock, sleep_fn=clock.sleep))
-            self.assertAlmostEqual(clock.slept, 190 * 60, delta=1)
-            self.assertTrue(decide(history_path=hist, now=clock.now)["proceed"])
-
-
 class TestGateMain(_Env):
     def _run_main(self, env, decide_result):
         out = Path(tempfile.mkdtemp()) / "out"
-        env = {**env, "GITHUB_OUTPUT": str(out), "SLOT_EARLY_WAIT": "true"}
+        env = {**env, "GITHUB_OUTPUT": str(out)}
         with patch.dict(os.environ, env), \
                 patch.object(preflight_gate, "decide", return_value=decide_result) as d, \
-                patch.object(preflight_gate, "wait_for_run_window", return_value=None) as w, \
                 patch.object(preflight_gate, "build_youtube_client", None), \
                 patch.object(preflight_gate, "_recent_download_block", return_value=None), \
                 patch("sys.argv", ["preflight_gate.py"]), redirect_stdout(io.StringIO()) as buf:
             preflight_gate.main()
-        return out.read_text(), d, w, buf.getvalue()
+        return out.read_text(), d, buf.getvalue()
 
     SKIP = {"proceed": False, "elapsed_hours": 1.0, "last_video_id": "x", "remaining_seconds": 60,
-            "due_at": "", "next_cron": "50,57 16 * * *", "reason": "⏳ Not yet"}
+            "due_at": "", "next_cron": "7,17,27,37,47,57 16,17,18 * * *", "reason": "⏳ Not yet"}
 
     def test_slot_run_is_never_bypassed(self):
         # Even if PREFLIGHT_BYPASS were somehow true, a slot run gets the full gate.
-        out, d, w, _ = self._run_main({"SLOT_RUN": "true", "PREFLIGHT_BYPASS": "true"}, self.SKIP)
+        out, d, _ = self._run_main({"SLOT_RUN": "true", "PREFLIGHT_BYPASS": "true"}, self.SKIP)
         self.assertIn("proceed=false", out)
         d.assert_called_once()
-        w.assert_called_once()
 
     def test_plain_manual_dispatch_still_bypasses(self):
-        out, d, w, text = self._run_main({"SLOT_RUN": "false", "PREFLIGHT_BYPASS": "true"}, self.SKIP)
+        out, d, text = self._run_main({"SLOT_RUN": "false", "PREFLIGHT_BYPASS": "true"}, self.SKIP)
         self.assertIn("proceed=true", out)
         self.assertIn("PREFLIGHT_BYPASS", text)
         d.assert_not_called()
-        w.assert_not_called()
 
     def test_slot_run_honours_download_backoff(self):
         ok = {**self.SKIP, "proceed": True, "reason": "ok"}
         out = Path(tempfile.mkdtemp()) / "out"
         with patch.dict(os.environ, {"SLOT_RUN": "true", "PREFLIGHT_BYPASS": "false", "GITHUB_OUTPUT": str(out)}), \
                 patch.object(preflight_gate, "decide", return_value=ok), \
-                patch.object(preflight_gate, "wait_for_run_window", return_value=None), \
                 patch.object(preflight_gate, "build_youtube_client", None), \
                 patch.object(preflight_gate, "_recent_download_block", return_value="blocked"), \
                 redirect_stdout(io.StringIO()):
@@ -248,33 +150,41 @@ class TestWorkflowWiring(unittest.TestCase):
         self.assertNotIn("run_id", conc["group"])
         self.assertIs(conc["cancel-in-progress"], False)
 
-    def test_crons_are_ist_evening_primary_plus_catchup_only(self):
+    def test_crons_are_backstop_plus_evening_checkups(self):
+        # Copied from roblox-auto-shorts/anidoc: every-2h backstop plus
+        # every-10-min evening check-ups. Cheap gate exits keep them harmless.
         crons = [c["cron"] for c in self.on["schedule"]]
-        self.assertEqual(crons, ["57 2,8,14 * * *", "50,57 16 * * *", "7,37 17 * * *", "7 18 * * *"])
-        fires = []
-        for c in crons:
-            mins, hours = c.split()[:2]
-            hs = range(24) if hours == "*" else [int(h) for h in hours.split(",")]
-            ms = [int(m) for m in mins.split(",")]
-            self.assertTrue(all(m not in (0, 30) for m in ms), c)
-            fires += [(h, m) for h in hs for m in ms]
-        self.assertEqual(len(fires), 8)  # 3 chain starters + 5 evening fires
-        # Every evening fire lands in the IST run window [22:20, IST midnight) and
-        # proceeds (assuming yesterday's upload): primary fires before the slot,
-        # the rest catch-up. Starter fires are hours early: each starts the chain.
+        self.assertEqual(crons, ["37 */2 * * *", "7,17,27,37,47,57 16,17,18 * * *"])
         last = utc(2026, 12, 2, 17, 0)
         for day in (WINTER, SUMMER):
             slot = publish_slot.slot_on(day)
-            offsets = [((utc(day.year, day.month, day.day, h, m) - slot).total_seconds() / 60) for h, m in fires]
-            evening = [x for x in offsets if -60 <= x <= 90]
-            self.assertEqual(evening, [-10, -3, 7, 37, 67])
-            for off in evening:
-                self.assertTrue(
-                    publish_slot.plan(slot + timedelta(minutes=off), last)["proceed"], (day, off)
-                )
-            for off in offsets:
-                if off < -60:
-                    self.assertGreater(publish_slot.early_wait_seconds(slot + timedelta(minutes=off)), 0)
+            # Evening check-ups all land in release/grace and proceed.
+            for h in (16, 17, 18):
+                for m in (7, 17, 27, 37, 47, 57):
+                    t = utc(day.year, day.month, day.day, h, m)
+                    self.assertTrue(publish_slot.plan(t, last)["proceed"], t)
+            # At least one backstop fire per day also lands in release/grace,
+            # so even if every evening cron is dropped the day is covered.
+            backstop_ok = any(
+                publish_slot.plan(utc(day.year, day.month, day.day, h, 37), last)["proceed"]
+                for h in range(24)
+            )
+            self.assertTrue(backstop_ok, day)
+
+    def test_exact_due_timer_job_relaunches_pipeline(self):
+        timer = self.wf["jobs"]["exact_due_timer"]
+        self.assertEqual(timer["needs"], "preflight_gate")
+        self.assertIn("remaining_seconds", timer["if"])
+        self.assertIn("proceed == 'false'", timer["if"])
+        self.assertEqual(timer["timeout-minutes"], 360)
+        self.assertEqual(timer["concurrency"]["group"], "gameplay-exact-due-timer")
+        self.assertIs(timer["concurrency"]["cancel-in-progress"], True)
+        body = "\n".join(step.get("run", "") for step in timer["steps"])
+        self.assertIn("MAX_SLEEP=20400", body)
+        self.assertIn("gh workflow run daily_walkthrough_short.yml", body)
+        self.assertIn("-f slot_run=true", body)
+        gate = self.wf["jobs"]["preflight_gate"]
+        self.assertIn("remaining_seconds", gate["outputs"])
 
 
 class TestNoDoublePublish(_Env):
@@ -297,7 +207,6 @@ class TestNoDoublePublish(_Env):
             for t in (slot - timedelta(minutes=3), slot + timedelta(minutes=5), slot + timedelta(minutes=37)):
                 b = decide(history_path=hist, now=t, state_file=state)
                 self.assertFalse(b["proceed"], t)
-            self.assertIsNotNone(wait_for_run_window(hist, now_fn=lambda: slot - timedelta(hours=2)))
             ok2, why2 = publish_slot.wait_for_slot(hist, now_fn=lambda: slot + timedelta(minutes=2),
                                                    sleep_fn=lambda s: None)
             self.assertFalse(ok2)

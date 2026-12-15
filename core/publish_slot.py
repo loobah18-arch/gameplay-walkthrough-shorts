@@ -2,53 +2,39 @@
 """
 Fixed daily publish slot: 10:30 PM Asia/Kolkata (IST), every day of the year.
 
+Copied from the proven roblox-auto-shorts / anidoc-ai-automation pattern:
+
+  * Cheap check-up runs fire frequently (every 2h backstop + every 10 min
+    through the evening). The pre-flight gate is a pure, instant decision:
+    a run proceeds only when today's slot is within EARLY_LEAD_MINUTES
+    (render now, hold the upload until 22:30 IST) or when the slot has
+    already passed within LATE_GRACE_MINUTES (12h catch-up: GitHub delivers
+    scheduled runs hours late, so a late run uploads instead of losing the
+    day). Anything else skips in seconds.
+  * When a check-up skips because the slot is still ahead, its
+    ``remaining_seconds`` output drives the workflow's exact_due_timer job,
+    which sleeps until the release and dispatches a fresh slot run.
+  * Spacing always applies, including catch-ups: at most one published
+    upload per IST day and never two within MIN_GAP_HOURS (20h).
+
 IST has no daylight-saving changes, so the slot is always 17:00 UTC.
-The scheduled run starts at 10:20 PM IST (10 minutes before the slot) and
-the clipper holds the upload until 10:30 PM IST.
-
-Catch-up (owner-approved 2026-12-13): GitHub frequently delivers scheduled
-runs hours late or drops them. If a scheduled run arrives after 10:30 PM IST
-but before IST midnight, and no video has been published on that IST day yet,
-it proceeds and uploads as soon as the render is ready. A render that crosses
-IST midnight may still publish up to 20 minutes past midnight.
-
-Rules (shared by the pre-flight gate, the candle gate's Layer 0, the schedule
-reporter and the clipper's wait-before-upload):
-  * at most one published upload per IST calendar day;
-  * never two published uploads within MIN_GAP_HOURS (20h) of each other;
-  * a scheduled run proceeds only when it starts inside the run window
-    [slot - earliest_lead, slot + catchup] (22:20 IST to IST midnight);
-  * the clipper renders first, then waits until the slot before uploading
-    (catch-up renders publish immediately, up to slot + catchup + tolerance).
-
-Workflow crons (UTC): primary fires at 16:50/16:57 (22:20/22:27 IST), then
-catch-up fires at 17:07/17:37 and 18:07 (22:37/23:07/23:37 IST). Starter
-fires at 02:57/08:57/14:57 UTC (08:27/14:27/20:27 IST) exist because GitHub
-sometimes drops scheduled runs for days (observed Dec 12-14, 2026: no evening
-run arrived at all): a slot run that arrives before the window waits in the
-pre-flight gate for up to SLOT_EARLY_WAIT_MAX_MINUTES, then dispatches its own
-successor (workflow_dispatch, slot_run=true) and exits, chaining forward
-until a run lands in the window and proceeds.
 """
 
 import json
-import math
 import os
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Callable, Dict, Optional, Tuple
 
 from zoneinfo import ZoneInfo
 
 IST = ZoneInfo("Asia/Kolkata")
 ET = IST  # legacy alias (the slot used to be noon America/New_York)
-WORKFLOW_CRON = "50,57 16 * * *"  # 22:20 / 22:27 IST primary fires
-CATCHUP_CRON = "7,37 17 * * *"  # 22:37 / 23:07 IST catch-up fires
-LAST_CATCHUP_CRON = "7 18 * * *"  # 23:37 IST final catch-up fire
-STARTER_CRON = "57 2,8,14 * * *"  # 08:27 / 14:27 / 20:27 IST chain starters
-EXTRA_CRON = CATCHUP_CRON  # legacy alias
-ALL_CRONS = (WORKFLOW_CRON, CATCHUP_CRON, LAST_CATCHUP_CRON, STARTER_CRON)
+WORKFLOW_CRON = "7,17,27,37,47,57 16,17,18 * * *"  # evening check-ups, 22:07-00:57 IST
+BACKSTOP_CRON = "37 */2 * * *"  # every-2h backstop check-up
+EXTRA_CRON = BACKSTOP_CRON  # legacy alias
+ALL_CRONS = (BACKSTOP_CRON, WORKFLOW_CRON)
 MIN_GAP_HOURS = 20.0
 DEFAULT_SLOT = (22, 30)  # 10:30 PM IST
 
@@ -77,45 +63,23 @@ def slot_time_ist() -> Tuple[int, int]:
 slot_time_et = slot_time_ist  # legacy alias
 
 
-def tolerance_minutes() -> int:
-    """Grace after the catch-up start deadline for a render to finish."""
-    return _env_int("SLOT_TOLERANCE_MINUTES", 20)
-
-
 def earliest_lead_minutes() -> int:
-    """How long before the slot a scheduled run may start (10:20 PM IST)."""
-    return _env_int("SLOT_EARLIEST_LEAD_MINUTES", 10)
+    """Render release: a run this long before the slot renders now and holds."""
+    return _env_int("SLOT_EARLIEST_LEAD_MINUTES", 90)
 
 
+def late_grace_minutes() -> int:
+    """How long after the slot a late-delivered run may still catch up (12h)."""
+    return _env_int("SLOT_LATE_GRACE_MINUTES", 720)
+
+
+# Legacy names kept for callers that imported them.
 def catchup_start_minutes() -> int:
-    """A scheduled run may still start this long after the slot (till IST midnight)."""
-    return _env_int("SLOT_CATCHUP_MINUTES", 90)
+    return late_grace_minutes()
 
 
 def publish_late_minutes() -> int:
-    """Latest publish time relative to the slot: catch-up start + tolerance."""
-    return catchup_start_minutes() + tolerance_minutes()
-
-
-def early_wait_max_minutes() -> int:
-    """One wait chunk: how long an early slot run sleeps in the gate before
-    either the window opens or it chains a successor run. The pre-flight gate
-    job's timeout-minutes (330) must stay comfortably above this."""
-    return max(_env_int("SLOT_EARLY_WAIT_MAX_MINUTES", 240), 0)
-
-
-def early_wait_seconds(now: datetime) -> int:
-    """
-    Seconds an early slot run sleeps in the gate on this chunk: until the run
-    window opens, capped at one chunk (early_wait_max_minutes). 0 when the
-    window is already open.
-    """
-    now = _utc(now)
-    opens = slot_for(now) - timedelta(minutes=earliest_lead_minutes())
-    if now >= opens:
-        return 0
-    left = (opens - now).total_seconds()
-    return int(math.ceil(min(left, early_wait_max_minutes() * 60)))
+    return late_grace_minutes()
 
 
 def _utc(dt: datetime) -> datetime:
@@ -142,6 +106,19 @@ def slot_for(now: datetime) -> datetime:
     return slot_on(ist_date(now))
 
 
+def target_slot(now: datetime) -> datetime:
+    """
+    The slot this run belongs to (roblox-auto-shorts compute_upload_slot):
+    the most recent slot still inside its late grace, otherwise today's slot.
+    """
+    now = _utc(now)
+    today = slot_for(now)
+    yesterday = today - timedelta(days=1)
+    if now <= yesterday + timedelta(minutes=late_grace_minutes()):
+        return yesterday
+    return today
+
+
 def spacing_ok(last_published_at: Optional[datetime], at: datetime, min_gap_hours: float = MIN_GAP_HOURS) -> Tuple[bool, str]:
     """One published upload per IST day, and never two within min_gap_hours."""
     if last_published_at is None:
@@ -160,35 +137,37 @@ def spacing_ok(last_published_at: Optional[datetime], at: datetime, min_gap_hour
 
 
 def next_eligible_slot(now: datetime, last_published_at: Optional[datetime], min_gap_hours: float = MIN_GAP_HOURS) -> datetime:
-    """First slot whose start/catch-up window is still reachable and spacing allows."""
+    """First slot (from yesterday's catch-up onward) still reachable with spacing OK."""
     now = _utc(now)
-    day = ist_date(now)
-    if now > slot_on(day) + timedelta(minutes=catchup_start_minutes()):
-        day = day + timedelta(days=1)
-    for i in range(0, 5):
+    day = ist_date(now) - timedelta(days=1)
+    for i in range(0, 7):
         cand = slot_on(day + timedelta(days=i))
+        if now > cand + timedelta(minutes=late_grace_minutes()):
+            continue
         ok, _ = spacing_ok(last_published_at, max(now, cand), min_gap_hours)
         if ok:
             return cand
-    return slot_on(day + timedelta(days=5))
+    return slot_on(day + timedelta(days=7))
 
 
 def plan(now: datetime, last_published_at: Optional[datetime], min_gap_hours: float = MIN_GAP_HOURS) -> Dict[str, Any]:
     """
-    Decides whether a scheduled run starting at `now` should render for today's slot.
-    Normal window: [22:20, 22:30] IST. Catch-up: after the slot until IST midnight.
-    Spacing is judged at the planned publish time (the slot, or now if catch-up).
+    Pure gate decision (roblox-auto-shorts slot_run_precheck shape):
+      * slot within earliest_lead ahead  -> proceed (render now, hold to slot)
+      * slot passed within late grace    -> proceed (catch-up, publish ASAP)
+      * otherwise                        -> skip cheaply; remaining_seconds
+        counts down to the render release so the workflow timer can relaunch.
+    Spacing is judged at the planned publish time (slot, or now for catch-up).
     """
     now = _utc(now)
-    slot = slot_for(now)
-    opens = slot - timedelta(minutes=earliest_lead_minutes())
-    closes = slot + timedelta(minutes=catchup_start_minutes())
+    slot = target_slot(now)
+    release = slot - timedelta(minutes=earliest_lead_minutes())
     publish_at = max(now, slot)
-    in_window = opens <= now <= closes
     ok, why = spacing_ok(last_published_at, publish_at, min_gap_hours)
     slot_ist = slot.astimezone(IST)
+    remaining = max(int((release - now).total_seconds()), 0)
 
-    if in_window and ok:
+    if now >= release and ok:
         if now < slot:
             reason = (
                 f"✅ Slot run: today's slot is {slot_ist:%Y-%m-%d %H:%M %Z} ({slot:%H:%M} UTC), "
@@ -196,31 +175,29 @@ def plan(now: datetime, last_published_at: Optional[datetime], min_gap_hours: fl
             )
         else:
             reason = (
-                f"✅ Late catch-up run: today's {slot_ist:%H:%M %Z} slot already passed "
-                f"and nothing is published on this IST day yet; {why}. Render now, publish as soon as ready."
+                f"✅ Late catch-up run: slot {slot_ist:%Y-%m-%d %H:%M %Z} passed "
+                f"{(now - slot).total_seconds() / 60:.0f} min ago (within {late_grace_minutes() // 60}h grace); {why}. "
+                f"Render now, publish as soon as ready."
             )
-        return {
-            "proceed": True,
-            "slot_at": slot,
-            "due_at": slot,
-            "remaining_seconds": 0,
-            "reason": reason,
-        }
+        return {"proceed": True, "slot_at": slot, "due_at": slot, "remaining_seconds": 0, "reason": reason}
 
     nxt = next_eligible_slot(now, last_published_at, min_gap_hours)
-    run_opens = nxt - timedelta(minutes=earliest_lead_minutes())
-    if in_window:
-        reason = f"🛑 Inside today's run window but {why}."
-    elif now < opens:
-        reason = f"⏳ Not yet: today's run window opens {opens.astimezone(IST):%H:%M %Z}."
+    nxt_release = nxt - timedelta(minutes=earliest_lead_minutes())
+    if now >= release:
+        reason = f"🛑 Inside today's slot window but {why}."
+        remaining = max(int((nxt_release - now).total_seconds()), 0)
+    elif ok or nxt == slot:
+        reason = f"⏳ Not yet: render release opens {release.astimezone(IST):%H:%M %Z}."
+        remaining = max(int((release - now).total_seconds()), 0)
     else:
-        reason = f"⏳ Today's run window closed at {closes.astimezone(IST):%H:%M %Z}."
+        reason = f"⏳ Not yet: {why}."
+        remaining = max(int((nxt_release - now).total_seconds()), 0)
     reason += f" Next slot {nxt.astimezone(IST):%Y-%m-%d %H:%M %Z} ({nxt:%Y-%m-%d %H:%M} UTC)."
     return {
         "proceed": False,
         "slot_at": slot,
         "due_at": nxt,
-        "remaining_seconds": max(int((run_opens - now).total_seconds()), 0),
+        "remaining_seconds": remaining,
         "reason": reason,
     }
 
@@ -254,33 +231,24 @@ def wait_for_slot(
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> Tuple[bool, str]:
     """
-    Called after the render, right before the upload step. Sleeps until today's
-    22:30 IST slot, then re-checks spacing against fresh history. Catch-up
-    renders (finished after the slot, up to slot+catchup+tolerance) publish
-    immediately instead of being refused.
+    After the render, right before upload (roblox-auto-shorts wait_for_upload_slot):
+    hold until the target slot if it is still ahead, publish immediately on a
+    late catch-up, then re-check spacing against fresh history.
     """
     now = _utc(now_fn())
-    slot = slot_for(now)
-    late = timedelta(minutes=publish_late_minutes())
-    # A render finishing just after IST midnight belongs to yesterday's slot.
+    slot = target_slot(now)
+    grace_end = slot + timedelta(minutes=late_grace_minutes())
+    if now > grace_end:
+        return False, f"render finished {now.astimezone(IST):%H:%M %Z}, after the catch-up window closed"
     if now < slot - timedelta(minutes=earliest_lead_minutes() + 60):
-        prev = slot - timedelta(days=1)
-        if now <= prev + late:
-            slot = prev
-        else:
-            return False, f"render finished {now.astimezone(IST):%H:%M %Z}, too early for today's slot"
-    if now > slot + late:
-        return False, (
-            f"render finished {now.astimezone(IST):%H:%M %Z}, after the publish window "
-            f"for the {slot.astimezone(IST):%H:%M %Z} slot closed"
-        )
+        return False, f"render finished {now.astimezone(IST):%H:%M %Z}, too early for today's slot"
     while now < slot:
         left = (slot - now).total_seconds()
         print(f"⏰ Rendered. Waiting {left / 60:.1f} min for the {slot.astimezone(IST):%H:%M %Z} slot ({slot:%H:%M} UTC)...", flush=True)
         sleep_fn(min(left, 300.0))
         now = _utc(now_fn())
-    if now > slot + late:
-        return False, f"woke at {now.astimezone(IST):%H:%M %Z}, after the publish window closed"
+    if now > grace_end:
+        return False, f"woke at {now.astimezone(IST):%H:%M %Z}, after the catch-up window closed"
     try:
         last = last_published_from_history(history_path)
     except Exception as exc:
@@ -294,7 +262,7 @@ def wait_for_slot(
 def render_deadline_seconds(now: Optional[datetime] = None) -> Optional[float]:
     """Seconds left for the candidate search so a render can still publish in time."""
     now = _utc(now or datetime.now(timezone.utc))
-    slot = slot_for(now)
+    slot = target_slot(now)
     margin = _env_int("SLOT_RENDER_MARGIN_MINUTES", 10)
-    end = slot + timedelta(minutes=publish_late_minutes() - margin)
+    end = slot + timedelta(minutes=late_grace_minutes() - margin)
     return (end - now).total_seconds()

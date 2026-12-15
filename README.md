@@ -8,7 +8,7 @@ Turns long gameplay walkthroughs (from your Google Drive folder) into vertical (
 - Renders a 1080x1920 letterbox Short with styled subtitles/question hook and quality checks (skips frozen/end-screen/menu/overlay/low-dialogue clips).
 - **No extra background music added by the repo** (original game audio is kept).
 - Uploads to YouTube when upload is enabled and YouTube OAuth secrets are valid.
-- Safety gates: fixed **10:30 PM IST** slot (runs start 10:20 PM IST), one-per-IST-day / >=20h spacing, preflight/candle checks. If GitHub delivers a scheduled run late that night (before IST midnight), it still uploads that day's one Short as a catch-up. Because GitHub sometimes drops scheduled runs for days, early runs chain themselves forward (wait in the gate, then dispatch the next slot run) until one lands in the window.
+- Safety gates: fixed **10:30 PM IST** slot (render release 9:00 PM IST, upload held to 10:30 PM), one-per-IST-day / >=20h spacing, preflight/candle checks. Copied from roblox-auto-shorts/anidoc-ai-automation: cheap check-ups every 2h and every 10 min through the evening, a 12-hour late grace (a run GitHub delivers hours late still uploads that day instead of being rejected), and an exact-due timer job that sleeps until the release and relaunches the pipeline — so dropped/late GitHub timers don't lose the day.
 - The slot is fixed by owner choice; `core/upload_tuner.py` only records observations and no longer changes the slot.
 
 ## Setup (GitHub)
