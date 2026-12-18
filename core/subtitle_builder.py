@@ -20,6 +20,12 @@ ANIDOC_COLORS = ["#FF3B5C", "#3DFF7A", "#B266FF", "#33D6FF", "#FFC533"]
 ANIDOC_FONT = "Montserrat ExtraBold"
 ANIDOC_DIM = "&H00A0A0A0&"
 
+# GTA countdown style (reference: GTA 6 heist Short): yellow GTA number, black
+# beat chips, plain game subtitles, pink progress bar on a blurred-fill frame.
+GTA_YELLOW = "#FFC533"
+GTA_ACCENT = "#FF3B5C"
+GTA_DARK = "#202020"
+
 
 def ass_col(hexc: str, a: str = "00") -> str:
     """Converts #RRGGBB hex string to ASS &HAABBGGRR& color format."""
@@ -481,6 +487,134 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         with open(output_path, "w", encoding="utf-8") as f:
             f.write(full_content)
 
+        return output_path
+
+    @classmethod
+    def generate_gta_ass(
+        cls,
+        words: List[Dict[str, Any]],
+        output_path: str,
+        aspect_ratio_key: str = "vertical_blurred",
+        max_duration: Optional[float] = None,
+        hook: Optional[str] = None,
+        countdown_seconds: float = 3.0,
+        now_at: Optional[float] = None,
+    ) -> str:
+        """GTA-style overlay track: 3-2-1 countdown, THEN/NOW beats, plain game
+        subtitles and a bottom progress bar, meant for the blurred-fill layout."""
+        preset = ASPECT_RATIOS.get(aspect_ratio_key, ASPECT_RATIOS["vertical_blurred"])
+        w_res, h_res = preset["play_res_x"], preset["play_res_y"]
+
+        valid_words = [
+            w for w in words
+            if w.get("w") and (max_duration is None or w["s"] < max_duration)
+        ]
+        duration = float(max_duration) if max_duration is not None else (
+            valid_words[-1]["e"] + 0.5 if valid_words else 10.0
+        )
+        duration = max(1.0, duration)
+        mid = now_at if now_at is not None else duration / 2
+        mid = min(max(0.5, float(mid)), duration - 0.5)
+
+        yellow, accent, dark = ass_col(GTA_YELLOW), ass_col(GTA_ACCENT), ass_col(GTA_DARK)
+        header = f"""[Script Info]
+Title: GTA Countdown Short Overlays
+ScriptType: v4.00+
+PlayResX: {w_res}
+PlayResY: {h_res}
+WrapStyle: 0
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Hook,{ANIDOC_FONT},50,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,1,0,0,0,100,100,1,0,1,4,2,8,40,40,50,1
+Style: Countdown,{ANIDOC_FONT},200,{yellow},{yellow},&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,8,6,7,0,0,0,1
+Style: Beat,{ANIDOC_FONT},58,{yellow},{yellow},&H00000000,&H00000000,1,0,0,0,100,100,1,0,3,14,0,2,30,30,0,1
+Style: GameSub,{ANIDOC_FONT},46,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,1,0,0,0,100,100,0.5,0,1,3,2,2,60,60,0,1
+Style: Bar,Montserrat,10,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+        events = []
+        end_str = cls.format_ass_time(duration)
+
+        if hook and hook.strip():
+            events.append(
+                f"Dialogue: 2,0:00:00.00,{end_str},Hook,,0,0,0,,{cls._escape_ass_text(hook.strip().upper())}"
+            )
+
+        # 3-2-1 countdown, big yellow GTA number top-left.
+        step = max(0.4, float(countdown_seconds)) / 3
+        for i in range(3):
+            a, b = i * step, min(duration, (i + 1) * step)
+            if b <= a:
+                break
+            events.append(
+                f"Dialogue: 2,{cls.format_ass_time(a)},{cls.format_ass_time(b)},Countdown,,0,0,0,,"
+                f"{{\\pos(70,170)\\an7\\fscx130\\fscy130\\t(0,120,\\fscx100\\fscy100)}}{3 - i}"
+            )
+
+        # THEN (setup) / NOW (payoff) story beats above the subtitles.
+        then_a = min(float(countdown_seconds), mid)
+        if mid > then_a:
+            events.append(f"Dialogue: 2,{cls.format_ass_time(then_a)},{cls.format_ass_time(mid)},Beat,,0,0,0,,{{\\pos(540,1040)}}THEN")
+        events.append(f"Dialogue: 2,{cls.format_ass_time(mid)},{end_str},Beat,,0,0,0,,{{\\pos(540,1040)}}NOW")
+
+        # Plain game-style subtitles, grouped into short readable lines.
+        cues: List[List[Dict[str, Any]]] = []
+        cur: List[Dict[str, Any]] = []
+        for w in valid_words:
+            if cur and (
+                sum(len(x["w"]) for x in cur) + len(cur) + len(w["w"]) > 40
+                or w["s"] - cur[-1]["e"] > 0.6
+                or w["e"] - cur[0]["s"] > 4.5
+            ):
+                cues.append(cur)
+                cur = []
+            cur.append(w)
+        if cur:
+            cues.append(cur)
+
+        for ci, cue in enumerate(cues):
+            a, b = cue[0]["s"], min(duration, cue[-1]["e"] + 0.25)
+            if ci + 1 < len(cues):
+                b = min(b, cues[ci + 1][0]["s"])
+            if b <= a:
+                continue
+            toks = [cls._escape_ass_text(x["w"]) for x in cue]
+            text = " ".join(toks)
+            if len(text) > 24 and len(toks) > 1:
+                split = min(
+                    range(1, len(toks)),
+                    key=lambda i: abs(len(" ".join(toks[:i])) - len(" ".join(toks[i:]))),
+                )
+                text = " ".join(toks[:split]) + "\\N" + " ".join(toks[split:])
+            events.append(
+                f"Dialogue: 2,{cls.format_ass_time(a)},{cls.format_ass_time(b)},GameSub,,0,0,0,,"
+                f"{{\\pos(540,1215)}}{text}"
+            )
+
+        # Bottom progress bar: dim full-width base + bright growing fill.
+        bar_y, bar_h = h_res - 70, 10
+        events.append(
+            f"Dialogue: 0,0:00:00.00,{end_str},Bar,,0,0,0,,"
+            f"{{\\an7\\pos(0,{bar_y})\\p1\\c{dark}}}m 0 0 l {w_res} 0 {w_res} {bar_h} 0 {bar_h}{{\\p0}}"
+        )
+        t = 0.0
+        while t < duration:
+            b = min(duration, t + 0.5)
+            width = int(round(w_res * b / duration))
+            events.append(
+                f"Dialogue: 1,{cls.format_ass_time(t)},{cls.format_ass_time(b)},Bar,,0,0,0,,"
+                f"{{\\an7\\pos(0,{bar_y})\\p1\\c{accent}}}m 0 0 l {width} 0 {width} {bar_h} 0 {bar_h}{{\\p0}}"
+            )
+            t = b
+
+        full_content = header + "\n".join(events) + "\n"
+        os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+        with open(output_path, "w", encoding="utf-8") as f:
+            f.write(full_content)
         return output_path
 
     @classmethod

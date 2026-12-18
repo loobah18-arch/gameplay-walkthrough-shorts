@@ -27,6 +27,14 @@ on:
           - 'square_hd'
           - 'vertical_crop'
           - 'vertical_blurred'
+      short_style:
+        description: 'On-screen style (gta = blurred fill + 3-2-1 countdown + THEN/NOW + plain subs + progress bar)'
+        required: true
+        default: 'anidoc'
+        type: choice
+        options:
+          - 'anidoc'
+          - 'gta'
       title:
         description: 'Title for the generated Short'
         required: false
@@ -182,6 +190,7 @@ jobs:
           START_TIME: ${{ inputs.start_time }}
           END_TIME: ${{ inputs.end_time }}
           ASPECT_RATIO: ${{ inputs.aspect_ratio }}
+          SHORT_STYLE: ${{ inputs.short_style }}
           CLIP_TITLE: ${{ inputs.title }}
           GAME_NAME: ${{ inputs.game_name }}
           TOP_QUESTION: ${{ inputs.top_question }}
@@ -239,6 +248,7 @@ jobs:
             --start "$START_TIME" \
             --end "$END_TIME" \
             --aspect-ratio "$ASPECT_RATIO" \
+            --style "${SHORT_STYLE:-anidoc}" \
             --game "$GAME_NAME" \
             --title "$CLIP_TITLE" \
             "${SUBS_FLAG[@]}" \

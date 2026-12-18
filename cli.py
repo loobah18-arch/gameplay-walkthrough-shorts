@@ -333,6 +333,11 @@ def cmd_render_cloud_job(args):
     gdrive_id = getattr(args, "gdrive_file_id", None) or (os.environ.get("GDRIVE_FILE_ID") or "").strip() or None
     vid_key = gdrive_id or _extract_video_key(video_url)
     clip_duration = end_time - start_time
+    short_style = getattr(args, "style", "anidoc")
+    aspect_ratio = args.aspect_ratio
+    if short_style == "gta" and aspect_ratio != "vertical_blurred":
+        print(f"🎮 GTA countdown style uses the blurred-fill vertical layout (was {aspect_ratio}).")
+        aspect_ratio = "vertical_blurred"
 
     os.makedirs(TEMP_DIR, exist_ok=True)
     os.makedirs(OUTPUT_DIR, exist_ok=True)
@@ -341,7 +346,7 @@ def cmd_render_cloud_job(args):
     temp_raw = f"{temp_stem}.mp4"
     ass_path: Optional[str] = os.path.join(TEMP_DIR, f"subs_{vid_key}_{int(start_time)}_{int(end_time)}.ass")
 
-    raw_output_name = os.path.basename(args.output) if args.output else f"short_{vid_key}_{int(start_time)}_{args.aspect_ratio}.mp4"
+    raw_output_name = os.path.basename(args.output) if args.output else f"short_{vid_key}_{int(start_time)}_{aspect_ratio}.mp4"
     if not raw_output_name.lower().endswith(".mp4"):
         raw_output_name += ".mp4"
     output_filename = re.sub(r"[^A-Za-z0-9._-]", "_", raw_output_name)
@@ -530,43 +535,61 @@ def cmd_render_cloud_job(args):
     scene_name = _resolve_scene_title(getattr(args, "scene_title", None), getattr(args, "title", None), raw_output_name)
     if not top_question:
         from core.hook_writer import write_hook
-        top_question = write_hook(game_name, scene_name, transcript, clip_class)
+        top_question = write_hook(
+            game_name, scene_name, transcript, clip_class,
+            style="statement" if short_style == "gta" else "question",
+        )
     if not top_question:
         qm = QuestionManager()
         game_slug = re.sub(r"[^a-zA-Z0-9]+", "_", game_name.lower())
         top_question = qm.generate_question(game_key=game_slug, game_name=game_name, cutscene_title=scene_name)
-    print(f"💡 Top Engaging Question: \"{top_question}\"")
+    print(f"💡 Top Hook: \"{top_question}\"")
 
-    if words_to_burn or top_question:
-        SubtitleBuilder.generate_anidoc_ass(
-            words=words_to_burn,
-            output_path=ass_path,
-            aspect_ratio_key=args.aspect_ratio,
-            max_duration=clip_duration,
-            top_question=top_question,
-        )
-        print(f"✅ Generated AniDoc-style ASS with top engaging question at {ass_path}")
-    else:
-        ass_path = None
-
-    # 3. Inspect audio payoff peak/drop telemetry safely
+    # 2b. Audio payoff anchors the NOW beat of the GTA countdown style.
     audio_events = ActualPayoffDetector.detect_audio_climax(actual_raw, start_offset=start_time)
+    now_at = None
     if audio_events:
         top_ev = audio_events[0]
         print(f"🎯 Top audio beat detected: {top_ev['type']} at {top_ev['timestamp']}s (peak={top_ev.get('pre_peak_db')}dB)")
+        rel = top_ev["timestamp"] - start_time
+        if 0.25 * clip_duration <= rel <= 0.9 * clip_duration:
+            now_at = rel
 
-    # 4. Render final output with FFmpeg
-    print(f"🎥 Rendering final Short (Aspect Ratio: {args.aspect_ratio})...")
+    if words_to_burn or top_question:
+        if short_style == "gta":
+            SubtitleBuilder.generate_gta_ass(
+                words=words_to_burn,
+                output_path=ass_path,
+                aspect_ratio_key=aspect_ratio,
+                max_duration=clip_duration,
+                hook=top_question,
+                now_at=now_at,
+            )
+            print(f"✅ Generated GTA countdown-style ASS (countdown, THEN/NOW, plain subs, progress bar) at {ass_path}")
+        else:
+            SubtitleBuilder.generate_anidoc_ass(
+                words=words_to_burn,
+                output_path=ass_path,
+                aspect_ratio_key=aspect_ratio,
+                max_duration=clip_duration,
+                top_question=top_question,
+            )
+            print(f"✅ Generated AniDoc-style ASS with top engaging question at {ass_path}")
+    else:
+        ass_path = None
+
+    # 3. Render final output with FFmpeg
+    print(f"🎥 Rendering final Short (Aspect Ratio: {aspect_ratio})...")
     renderer = VideoRenderer(output_dir=OUTPUT_DIR, temp_dir=TEMP_DIR)
     final_path = renderer.render_short(
         raw_video_path=actual_raw,
         output_filename=output_filename,
-        aspect_ratio=args.aspect_ratio,
+        aspect_ratio=aspect_ratio,
         ass_subtitle_path=ass_path,
     )
     print(f"🎉 Short successfully rendered: {final_path}")
 
-    # 5. Persist to upload history and publish only when --upload is enabled
+    # 4. Persist to upload history and publish only when --upload is enabled
     uploader = YouTubeUploader()
     from core.seo_optimizer import build_seo_metadata
     seo_preview = build_seo_metadata(
@@ -916,12 +939,13 @@ def cmd_daily_job(args):
             start=start_sec,
             end=end_sec,
             aspect_ratio="vertical_letterbox",
+            style=getattr(args, "style", "anidoc"),
             enable_subtitles=True,
             cookies=None,
             proxy=None,
             po_token=None,
             visitor_data=None,
-            output=f"{re.sub(r'[^A-Za-z0-9]+', '_', scene_title)[:40]}_letterbox.mp4",
+            output=f"{re.sub(r'[^A-Za-z0-9]+', '_', scene_title)[:40]}_{'gta' if getattr(args, 'style', 'anidoc') == 'gta' else 'letterbox'}.mp4",
             top_question=None,
             game=game_name,
             scene_title=scene_title,
@@ -1014,6 +1038,10 @@ def main():
     p_cloud.add_argument("--start", required=True, type=parse_timestamp_arg, help="Start time in seconds or HH:MM:SS")
     p_cloud.add_argument("--end", required=True, type=parse_timestamp_arg, help="End time in seconds or HH:MM:SS")
     p_cloud.add_argument("--aspect-ratio", default=DEFAULT_ASPECT_RATIO, choices=list(ASPECT_RATIOS.keys()))
+    p_cloud.add_argument(
+        "--style", choices=["anidoc", "gta"], default="anidoc",
+        help="On-screen style: anidoc (question hook + karaoke captions) or gta (3-2-1 countdown, THEN/NOW beats, plain subtitles, progress bar on a blurred-fill frame)",
+    )
     p_cloud.add_argument("--enable-subtitles", action="store_true", default=False, help="Burn styled ASS subtitles")
     p_cloud.add_argument("--no-subtitles", dest="enable_subtitles", action="store_false", help="Disable ASS subtitles")
     p_cloud.add_argument("--top-question", help="AniDoc-style top engaging question header")
@@ -1034,6 +1062,7 @@ def main():
     p_daily.add_argument("--game", help="Optional game override (default: auto-rotate catalog)")
     p_daily.add_argument("--gdrive-folder-id", dest="gdrive_folder_id", help="Google Drive folder id containing source walkthrough videos")
     p_daily.add_argument("--force", action="store_true", help="Bypass the pre-flight spacing gate and slot wait")
+    p_daily.add_argument("--style", choices=["anidoc", "gta"], default="anidoc", help="On-screen style for the rendered Short")
     p_daily.add_argument("--upload", action="store_true", default=True, help="Upload rendered Short to YouTube (default: True)")
     p_daily.add_argument("--no-upload", dest="upload", action="store_false", help="Skip YouTube upload")
     p_daily.add_argument("--cookies", help="Path to cookies.txt")

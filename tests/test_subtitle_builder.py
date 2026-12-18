@@ -77,6 +77,50 @@ class TestSubtitleBuilder(unittest.TestCase):
             self.assertIn("\\1c&H00FFFFFF&", content)
             self.assertIn("\\1c&H00A0A0A0&", content)
 
+    def test_generate_gta_ass_overlays(self):
+        with tempfile.TemporaryDirectory() as td:
+            out_path = os.path.join(td, "gta_test.ass")
+            words = [
+                {"w": "RAUL", "s": 3.5, "e": 3.8},
+                {"w": "OKAY", "s": 3.9, "e": 4.2},
+                {"w": "JUST", "s": 4.3, "e": 4.5},
+                {"w": "YOU", "s": 4.6, "e": 4.8},
+                {"w": "THEN", "s": 4.9, "e": 5.2},
+                {"w": "LET'S", "s": 5.3, "e": 5.5},
+                {"w": "GO", "s": 5.6, "e": 5.8},
+            ]
+            result = SubtitleBuilder.generate_gta_ass(
+                words=words,
+                output_path=out_path,
+                aspect_ratio_key="vertical_blurred",
+                max_duration=10.0,
+                hook="NEVER SAVE NICOLE DURING THE HEIST",
+            )
+            self.assertTrue(os.path.isfile(result))
+            with open(result, "r", encoding="utf-8") as f:
+                content = f.read()
+
+            self.assertIn("PlayResX: 1080", content)
+            self.assertIn("PlayResY: 1920", content)
+            # Hook statement at the top
+            self.assertIn("NEVER SAVE NICOLE DURING THE HEIST", content)
+            # 3-2-1 countdown, yellow GTA number top-left
+            self.assertIn("Style: Countdown,Montserrat ExtraBold", content)
+            self.assertIn("{\\pos(70,170)\\an7", content)
+            self.assertIn("}3", content)
+            self.assertIn("}2", content)
+            self.assertIn("}1", content)
+            # THEN / NOW beats
+            self.assertIn(",Beat,,0,0,0,,{\\pos(540,1040)}THEN", content)
+            self.assertIn(",Beat,,0,0,0,,{\\pos(540,1040)}NOW", content)
+            # Plain game-style subtitles (not karaoke pop captions)
+            self.assertIn(",GameSub,,0,0,0,,{\\pos(540,1215)}RAUL OKAY", content)
+            self.assertNotIn("\\fscx106\\fscy106", content)
+            # Bottom progress bar: base + growing fill
+            self.assertIn("\\p1", content)
+            self.assertIn(",Bar,,0,0,0,,{\\an7\\pos(0,1850)", content)
+            self.assertIn("Dialogue: 1,0:00:00.00,0:00:00.50,Bar", content)
+
 
 if __name__ == "__main__":
     unittest.main()
