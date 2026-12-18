@@ -570,13 +570,20 @@ class VideoRenderer:
                 filters.append(f"ass={escaped_sub}")
             return ",".join(filters)
 
-        if aspect_ratio == "vertical_blurred":
+        if aspect_ratio in ("vertical_blurred", "vertical_blurred_square"):
             bg_filter = (
                 f"[0:v]scale={target_w}:{target_h}:force_original_aspect_ratio=increase,"
                 f"setsar=1,crop={target_w}:{target_h},boxblur=25:5,eq=brightness=-0.08:contrast=1.05[bg]"
             )
             fg_enhance = f",{VIDEO_FILTER_ENHANCE}" if apply_enhancements else ""
-            fg_filter = f"[0:v]scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,setsar=1{fg_enhance}[fg]"
+            if aspect_ratio == "vertical_blurred_square":
+                # Big square band like the GTA reference (not the small 16:9 strip).
+                fg_filter = (
+                    f"[0:v]scale={target_w}:{target_w}:force_original_aspect_ratio=increase,"
+                    f"setsar=1,crop={target_w}:{target_w}{fg_enhance}[fg]"
+                )
+            else:
+                fg_filter = f"[0:v]scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,setsar=1{fg_enhance}[fg]"
             overlay_filter = "[bg][fg]overlay=(W-w)/2:(H-h)/2[base]"
             if ass_subtitle_path and os.path.isfile(ass_subtitle_path):
                 escaped_sub = cls._escape_ffmpeg_ass_path(ass_subtitle_path)
@@ -626,7 +633,7 @@ class VideoRenderer:
                 apply_enhancements=apply_enhancements,
             )
 
-            if aspect_ratio == "vertical_blurred":
+            if aspect_ratio in ("vertical_blurred", "vertical_blurred_square"):
                 v_filter = vf
             else:
                 v_filter = f"[0:v]{vf}[v]"
@@ -652,7 +659,7 @@ class VideoRenderer:
         else:
             cmd = ["ffmpeg", "-y", "-i", raw_input]
 
-            if aspect_ratio == "vertical_blurred":
+            if aspect_ratio in ("vertical_blurred", "vertical_blurred_square"):
                 filter_complex = cls.build_ffmpeg_filtergraph(
                     aspect_ratio=aspect_ratio,
                     ass_subtitle_path=ass_subtitle_path,

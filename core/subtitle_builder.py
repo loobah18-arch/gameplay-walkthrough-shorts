@@ -520,6 +520,12 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         )
         duration = max(1.0, duration)
 
+        # Square band sits lower (y420-1500) than the 16:9 band (y656-1264).
+        if aspect_ratio_key == "vertical_blurred_square":
+            beat_y, sub_y = 1330, 1460
+        else:
+            beat_y, sub_y = 1040, 1215
+
         yellow, accent, dark = ass_col(GTA_YELLOW), ass_col(GTA_ACCENT), ass_col(GTA_DARK)
         header = f"""[Script Info]
 Title: GTA Countdown Short Overlays
@@ -590,11 +596,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 text = " ".join(toks[:split]) + "\\N" + " ".join(toks[split:])
             events.append(
                 f"Dialogue: 2,{cls.format_ass_time(a)},{cls.format_ass_time(b)},Beat,,0,0,0,,"
-                f"{{\\pos(540,1040)}}{cls._escape_ass_text(cls._keyword([x['w'] for x in cue]))}"
+                f"{{\\pos(540,{beat_y})}}{cls._escape_ass_text(cls._keyword([x['w'] for x in cue]))}"
             )
             events.append(
                 f"Dialogue: 2,{cls.format_ass_time(a)},{cls.format_ass_time(b)},GameSub,,0,0,0,,"
-                f"{{\\pos(540,1215)}}{text}"
+                f"{{\\pos(540,{sub_y})}}{text}"
             )
 
         # Bottom progress bar: dim full-width base + bright growing fill.

@@ -979,6 +979,17 @@ def cmd_daily_job(args):
         sys.exit(1)
 
 
+def cmd_gameplay_montage(args):
+    """Build a GTA-reference-style gameplay montage Short from one long video."""
+    from core.gameplay_montage import build_montage
+    captions = [c.strip() for c in (getattr(args, "captions", "") or "").split(";") if c.strip()] or None
+    out = build_montage(
+        args.source, args.output,
+        chapters=args.chapters, seg_seconds=args.seg_seconds, captions=captions,
+    )
+    print(f"✅ Gameplay montage rendered: {out}")
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Gameplay Walkthrough Shorts Clipper (Termux + GitHub Actions)"
@@ -1065,6 +1076,18 @@ def main():
     p_daily.add_argument("--po-token", help="YouTube PO Token")
     p_daily.add_argument("--visitor-data", help="YouTube Visitor Data")
     p_daily.set_defaults(func=cmd_daily_job)
+
+    # gameplay-montage (GTA reference style: gameplay beats, numbered chapters)
+    p_montage = subparsers.add_parser(
+        "gameplay-montage",
+        help="Stitch gameplay beats across a long video into a numbered-chapter vertical montage Short",
+    )
+    p_montage.add_argument("source", help="Long gameplay/walkthrough video file")
+    p_montage.add_argument("--output", default="output/gameplay_montage.mp4", help="Output MP4 path")
+    p_montage.add_argument("--chapters", type=int, default=5, help="Number of beats/chapters")
+    p_montage.add_argument("--seg-seconds", type=float, default=11.0, help="Seconds per beat")
+    p_montage.add_argument("--captions", default="", help="Semicolon-separated caption phrase per beat")
+    p_montage.set_defaults(func=cmd_gameplay_montage)
 
     args = parser.parse_args()
     args.func(args)

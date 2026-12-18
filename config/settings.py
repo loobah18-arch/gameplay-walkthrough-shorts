@@ -71,6 +71,14 @@ ASPECT_RATIOS: Dict[str, Dict[str, Any]] = {
         "play_res_y": 1920,
         "description": "16:9 gameplay centered with blurred game background padding.",
     },
+    "vertical_blurred_square": {
+        "name": "9:16 Square on Blurred Background (GTA montage reference)",
+        "width": 1080,
+        "height": 1920,
+        "play_res_x": 1080,
+        "play_res_y": 1920,
+        "description": "1:1 gameplay band centered on a blurred-fill vertical frame (reference Short layout).",
+    },
 }
 
 DEFAULT_ASPECT_RATIO = "vertical_letterbox"
