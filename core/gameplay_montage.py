@@ -75,16 +75,49 @@ def pick_windows(duration: float, cuts: Sequence[float], chapters: int = 5,
     return windows
 
 
-def build_montage(source: str, output: str, chapters: int = 5, seg_seconds: float = 11.0,
-                  captions: Optional[Sequence[str]] = None, workdir: Optional[str] = None) -> str:
-    """Cut `chapters` beats from `source`, stitch them, and render the
-    square blurred-fill Short with GTA number/keyword/progress overlays."""
+def pick_cuts(duration: float, cuts: Sequence[float], cut_seconds: float = 1.8,
+              max_cuts: int = 32) -> List[Tuple[float, float]]:
+    """Rapid montage cuts sampled across the whole source, snapped to scene cuts.
+
+    This is the reference rhythm: a new shot every ~2 seconds illustrating
+    the explanation, grouped by the ASS number into ~12s chapters.
+    """
+    duration = max(0.0, float(duration))
+    cut_seconds = max(0.8, float(cut_seconds))
+    if duration <= 0:
+        return []
+    n = max(1, min(int(max_cuts), int(duration / cut_seconds) or 1))
+    step = duration / n
+    windows: List[Tuple[float, float]] = []
+    for i in range(n):
+        ideal = i * step + step * 0.15
+        start = ideal
+        for c in cuts:
+            if c >= ideal:
+                if c - ideal <= step * 0.6:
+                    start = c
+                break
+        end = min(duration, start + cut_seconds)
+        if end - start >= 0.6:
+            windows.append((round(start, 2), round(end, 2)))
+    return windows
+
+
+def build_montage(source: str, output: str, chapters: int = 5, cut_seconds: float = 1.8,
+                  max_cuts: int = 32, captions: Optional[Sequence[str]] = None,
+                  workdir: Optional[str] = None) -> str:
+    """Cut rapid beats across `source`, stitch them, and render the square
+    blurred-fill Short with GTA number/keyword/progress overlays.
+
+    `captions` may be per-cut phrases (best) or per-chapter phrases, in
+    which case each cut pops the next word of its chapter phrase.
+    """
     if not os.path.isfile(source):
         raise FileNotFoundError(source)
     duration = probe_duration(source)
     if duration <= 0:
         raise RuntimeError(f"could not probe duration of {source}")
-    windows = pick_windows(duration, scene_times(source), chapters, seg_seconds)
+    windows = pick_cuts(duration, scene_times(source), cut_seconds, max_cuts)
     if not windows:
         raise RuntimeError("no montage windows could be picked")
 
@@ -113,14 +146,23 @@ def build_montage(source: str, output: str, chapters: int = 5, seg_seconds: floa
         check=True,
     )
 
-    # Optional per-beat caption phrases -> keyword pops + plain subs.
+    # Per-cut caption words -> keyword pops on nearly every cut.
     words = []
     offset = 0.0
+    per_cut = bool(captions and len(captions) >= len(windows))
     for i, (a, b) in enumerate(windows):
-        phrase = captions[i] if captions and i < len(captions) else ""
-        t = offset + 0.5
-        for tok in (phrase or "").upper().split():
-            words.append({"w": tok, "s": round(t, 2), "e": round(t + 0.3, 2)})
+        if captions:
+            if per_cut:
+                toks = captions[i].upper().split()
+            else:
+                chapter = min(int(i * max(1, chapters) / max(1, len(windows))), max(0, len(captions) - 1))
+                phrase = captions[chapter].upper().split()
+                toks = [phrase[i % len(phrase)]] if phrase else []
+        else:
+            toks = []
+        t = offset + 0.15
+        for tok in toks:
+            words.append({"w": tok, "s": round(t, 2), "e": round(min(t + 0.3, offset + (b - a)), 2)})
             t += 0.35
         offset += b - a
 
@@ -128,7 +170,7 @@ def build_montage(source: str, output: str, chapters: int = 5, seg_seconds: floa
     ass_path = os.path.join(workdir, "montage.ass")
     SubtitleBuilder.generate_gta_ass(
         words, ass_path, aspect_ratio_key="vertical_blurred_square",
-        max_duration=total, hook=None,
+        max_duration=total, hook=None, plain_subs=False,
     )
 
     out_dir = os.path.dirname(os.path.abspath(output)) or "."
@@ -149,13 +191,14 @@ def main(argv=None) -> int:
     p.add_argument("source", help="Long gameplay/walkthrough video file")
     p.add_argument("--output", default="output/gameplay_montage.mp4")
     p.add_argument("--chapters", type=int, default=5)
-    p.add_argument("--seg-seconds", type=float, default=11.0)
+    p.add_argument("--cut-seconds", type=float, default=1.8)
+    p.add_argument("--max-cuts", type=int, default=32)
     p.add_argument("--captions", default="",
-                   help="Semicolon-separated caption phrase per beat, e.g. 'LOOT THE VAULT;GRAB THE BAGS'")
+                   help="Semicolon-separated phrases: per cut if enough, else per chapter")
     args = p.parse_args(argv)
     captions = [c.strip() for c in args.captions.split(";") if c.strip()] or None
     out = build_montage(args.source, args.output, chapters=args.chapters,
-                        seg_seconds=args.seg_seconds, captions=captions)
+                        cut_seconds=args.cut_seconds, max_cuts=args.max_cuts, captions=captions)
     print(f"✅ Montage rendered: {out}")
     return 0
 

@@ -505,6 +505,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         aspect_ratio_key: str = "vertical_blurred",
         max_duration: Optional[float] = None,
         hook: Optional[str] = None,
+        plain_subs: bool = True,
     ) -> str:
         """GTA-style overlay track: running yellow number, keyword pops, plain
         game subtitles and a bottom progress bar, meant for the blurred-fill layout."""
@@ -598,10 +599,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 f"Dialogue: 2,{cls.format_ass_time(a)},{cls.format_ass_time(b)},Beat,,0,0,0,,"
                 f"{{\\pos(540,{beat_y})}}{cls._escape_ass_text(cls._keyword([x['w'] for x in cue]))}"
             )
-            events.append(
-                f"Dialogue: 2,{cls.format_ass_time(a)},{cls.format_ass_time(b)},GameSub,,0,0,0,,"
-                f"{{\\pos(540,{sub_y})}}{text}"
-            )
+            if plain_subs:
+                events.append(
+                    f"Dialogue: 2,{cls.format_ass_time(a)},{cls.format_ass_time(b)},GameSub,,0,0,0,,"
+                    f"{{\\pos(540,{sub_y})}}{text}"
+                )
 
         # Bottom progress bar: dim full-width base + bright growing fill.
         bar_y, bar_h = h_res - 70, 10

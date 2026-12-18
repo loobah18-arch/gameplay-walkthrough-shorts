@@ -2,7 +2,7 @@ import os
 import tempfile
 import unittest
 
-from core.gameplay_montage import pick_windows
+from core.gameplay_montage import pick_cuts, pick_windows
 from core.subtitle_builder import SubtitleBuilder
 
 
@@ -26,6 +26,21 @@ class TestGameplayMontage(unittest.TestCase):
         windows = pick_windows(30.0, cuts=[], chapters=5, seg_seconds=11.0)
         self.assertEqual(len(windows), 5)
         self.assertAlmostEqual(sum(b - a for a, b in windows), 30.0, places=1)
+
+    def test_pick_cuts_fast_rhythm(self):
+        windows = pick_cuts(600.0, cuts=[], cut_seconds=2.0, max_cuts=30)
+        self.assertEqual(len(windows), 30)
+        for a, b in windows:
+            self.assertGreaterEqual(a, 0.0)
+            self.assertLessEqual(b, 600.0)
+            self.assertAlmostEqual(b - a, 2.0, places=2)
+        # Cuts span the whole source (explainer montage), not one spot.
+        self.assertLess(windows[0][0], 30.0)
+        self.assertGreater(windows[-1][1], 570.0)
+
+    def test_pick_cuts_short_source(self):
+        windows = pick_cuts(20.0, cuts=[], cut_seconds=2.0, max_cuts=32)
+        self.assertEqual(len(windows), 10)
 
     def test_gta_ass_square_positions(self):
         with tempfile.TemporaryDirectory() as td:

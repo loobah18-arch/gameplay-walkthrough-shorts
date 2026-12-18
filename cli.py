@@ -985,7 +985,8 @@ def cmd_gameplay_montage(args):
     captions = [c.strip() for c in (getattr(args, "captions", "") or "").split(";") if c.strip()] or None
     out = build_montage(
         args.source, args.output,
-        chapters=args.chapters, seg_seconds=args.seg_seconds, captions=captions,
+        chapters=args.chapters, cut_seconds=args.cut_seconds,
+        max_cuts=args.max_cuts, captions=captions,
     )
     print(f"✅ Gameplay montage rendered: {out}")
 
@@ -1084,9 +1085,10 @@ def main():
     )
     p_montage.add_argument("source", help="Long gameplay/walkthrough video file")
     p_montage.add_argument("--output", default="output/gameplay_montage.mp4", help="Output MP4 path")
-    p_montage.add_argument("--chapters", type=int, default=5, help="Number of beats/chapters")
-    p_montage.add_argument("--seg-seconds", type=float, default=11.0, help="Seconds per beat")
-    p_montage.add_argument("--captions", default="", help="Semicolon-separated caption phrase per beat")
+    p_montage.add_argument("--chapters", type=int, default=5, help="Number of numbered chapters (caption grouping)")
+    p_montage.add_argument("--cut-seconds", type=float, default=1.8, help="Seconds per fast cut")
+    p_montage.add_argument("--max-cuts", type=int, default=32, help="Maximum number of cuts")
+    p_montage.add_argument("--captions", default="", help="Semicolon-separated phrases: per cut if enough, else per chapter")
     p_montage.set_defaults(func=cmd_gameplay_montage)
 
     args = parser.parse_args()
