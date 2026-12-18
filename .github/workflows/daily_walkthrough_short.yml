@@ -44,7 +44,7 @@ on:
         default: true
         type: boolean
       short_style:
-        description: 'On-screen style: anidoc (question hook + karaoke captions) or gta (3-2-1 countdown, THEN/NOW, plain subs, progress bar)'
+        description: 'On-screen style: anidoc (question hook + karaoke captions) or gta (running yellow number, keyword pops, plain subs, progress bar)'
         required: false
         default: 'anidoc'
         type: choice

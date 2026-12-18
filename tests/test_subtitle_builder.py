@@ -104,15 +104,13 @@ class TestSubtitleBuilder(unittest.TestCase):
             self.assertIn("PlayResY: 1920", content)
             # Hook statement at the top
             self.assertIn("NEVER SAVE NICOLE DURING THE HEIST", content)
-            # 3-2-1 countdown, yellow GTA number top-left
+            # Running yellow GTA number top-left (chapter counter, not 3-2-1)
             self.assertIn("Style: Countdown,Montserrat ExtraBold", content)
-            self.assertIn("{\\pos(70,170)\\an7", content)
-            self.assertIn("}3", content)
-            self.assertIn("}2", content)
-            self.assertIn("}1", content)
-            # THEN / NOW beats
-            self.assertIn(",Beat,,0,0,0,,{\\pos(540,1040)}THEN", content)
-            self.assertIn(",Beat,,0,0,0,,{\\pos(540,1040)}NOW", content)
+            self.assertIn("{\\pos(70,170)\\an7}1", content)
+            # Keyword pop above the plain subtitles
+            self.assertIn(",Beat,,0,0,0,,{\\pos(540,1040)}LET'S", content)
+            self.assertNotIn("}THEN", content)
+            self.assertNotIn("}NOW", content)
             # Plain game-style subtitles (not karaoke pop captions)
             self.assertIn(",GameSub,,0,0,0,,{\\pos(540,1215)}RAUL OKAY", content)
             self.assertNotIn("\\fscx106\\fscy106", content)

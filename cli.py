@@ -545,16 +545,6 @@ def cmd_render_cloud_job(args):
         top_question = qm.generate_question(game_key=game_slug, game_name=game_name, cutscene_title=scene_name)
     print(f"💡 Top Hook: \"{top_question}\"")
 
-    # 2b. Audio payoff anchors the NOW beat of the GTA countdown style.
-    audio_events = ActualPayoffDetector.detect_audio_climax(actual_raw, start_offset=start_time)
-    now_at = None
-    if audio_events:
-        top_ev = audio_events[0]
-        print(f"🎯 Top audio beat detected: {top_ev['type']} at {top_ev['timestamp']}s (peak={top_ev.get('pre_peak_db')}dB)")
-        rel = top_ev["timestamp"] - start_time
-        if 0.25 * clip_duration <= rel <= 0.9 * clip_duration:
-            now_at = rel
-
     if words_to_burn or top_question:
         if short_style == "gta":
             SubtitleBuilder.generate_gta_ass(
@@ -563,9 +553,8 @@ def cmd_render_cloud_job(args):
                 aspect_ratio_key=aspect_ratio,
                 max_duration=clip_duration,
                 hook=top_question,
-                now_at=now_at,
             )
-            print(f"✅ Generated GTA countdown-style ASS (countdown, THEN/NOW, plain subs, progress bar) at {ass_path}")
+            print(f"✅ Generated GTA-style ASS (number, keyword pops, plain subs, progress bar) at {ass_path}")
         else:
             SubtitleBuilder.generate_anidoc_ass(
                 words=words_to_burn,
@@ -578,7 +567,13 @@ def cmd_render_cloud_job(args):
     else:
         ass_path = None
 
-    # 3. Render final output with FFmpeg
+    # 3. Inspect audio payoff peak/drop telemetry safely
+    audio_events = ActualPayoffDetector.detect_audio_climax(actual_raw, start_offset=start_time)
+    if audio_events:
+        top_ev = audio_events[0]
+        print(f"🎯 Top audio beat detected: {top_ev['type']} at {top_ev['timestamp']}s (peak={top_ev.get('pre_peak_db')}dB)")
+
+    # 4. Render final output with FFmpeg
     print(f"🎥 Rendering final Short (Aspect Ratio: {aspect_ratio})...")
     renderer = VideoRenderer(output_dir=OUTPUT_DIR, temp_dir=TEMP_DIR)
     final_path = renderer.render_short(
@@ -589,7 +584,7 @@ def cmd_render_cloud_job(args):
     )
     print(f"🎉 Short successfully rendered: {final_path}")
 
-    # 4. Persist to upload history and publish only when --upload is enabled
+    # 5. Persist to upload history and publish only when --upload is enabled
     uploader = YouTubeUploader()
     from core.seo_optimizer import build_seo_metadata
     seo_preview = build_seo_metadata(
@@ -1040,7 +1035,7 @@ def main():
     p_cloud.add_argument("--aspect-ratio", default=DEFAULT_ASPECT_RATIO, choices=list(ASPECT_RATIOS.keys()))
     p_cloud.add_argument(
         "--style", choices=["anidoc", "gta"], default="anidoc",
-        help="On-screen style: anidoc (question hook + karaoke captions) or gta (3-2-1 countdown, THEN/NOW beats, plain subtitles, progress bar on a blurred-fill frame)",
+        help="On-screen style: anidoc (question hook + karaoke captions) or gta (running yellow number, keyword pops, plain subtitles, progress bar on a blurred-fill frame)",
     )
     p_cloud.add_argument("--enable-subtitles", action="store_true", default=False, help="Burn styled ASS subtitles")
     p_cloud.add_argument("--no-subtitles", dest="enable_subtitles", action="store_false", help="Disable ASS subtitles")

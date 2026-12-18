@@ -489,6 +489,14 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
         return output_path
 
+    @staticmethod
+    def _keyword(tokens: List[str]) -> str:
+        """Most dramatic word of a cue, for the GTA-style yellow keyword pop."""
+        clean = {t.lower().strip(".,?!'\"") for t in tokens}
+        hits = [t for t in tokens if t.lower().strip(".,?!'\"") in DRAMATIC_KEYWORDS]
+        pool = hits or [t for t in tokens if len(t) >= 3] or tokens
+        return max(pool, key=len)
+
     @classmethod
     def generate_gta_ass(
         cls,
@@ -497,11 +505,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         aspect_ratio_key: str = "vertical_blurred",
         max_duration: Optional[float] = None,
         hook: Optional[str] = None,
-        countdown_seconds: float = 3.0,
-        now_at: Optional[float] = None,
     ) -> str:
-        """GTA-style overlay track: 3-2-1 countdown, THEN/NOW beats, plain game
-        subtitles and a bottom progress bar, meant for the blurred-fill layout."""
+        """GTA-style overlay track: running yellow number, keyword pops, plain
+        game subtitles and a bottom progress bar, meant for the blurred-fill layout."""
         preset = ASPECT_RATIOS.get(aspect_ratio_key, ASPECT_RATIOS["vertical_blurred"])
         w_res, h_res = preset["play_res_x"], preset["play_res_y"]
 
@@ -513,8 +519,6 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             valid_words[-1]["e"] + 0.5 if valid_words else 10.0
         )
         duration = max(1.0, duration)
-        mid = now_at if now_at is not None else duration / 2
-        mid = min(max(0.5, float(mid)), duration - 0.5)
 
         yellow, accent, dark = ass_col(GTA_YELLOW), ass_col(GTA_ACCENT), ass_col(GTA_DARK)
         header = f"""[Script Info]
@@ -544,22 +548,16 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 f"Dialogue: 2,0:00:00.00,{end_str},Hook,,0,0,0,,{cls._escape_ass_text(hook.strip().upper())}"
             )
 
-        # 3-2-1 countdown, big yellow GTA number top-left.
-        step = max(0.4, float(countdown_seconds)) / 3
-        for i in range(3):
-            a, b = i * step, min(duration, (i + 1) * step)
-            if b <= a:
-                break
+        # Running yellow GTA number top-left (the reference increments it through the Short).
+        # shortcut: fixed 12s chapter step, retune if the reference numbering matters.
+        num, t = 1, 0.0
+        while t < duration:
+            b = min(duration, t + 12.0)
             events.append(
-                f"Dialogue: 2,{cls.format_ass_time(a)},{cls.format_ass_time(b)},Countdown,,0,0,0,,"
-                f"{{\\pos(70,170)\\an7\\fscx130\\fscy130\\t(0,120,\\fscx100\\fscy100)}}{3 - i}"
+                f"Dialogue: 2,{cls.format_ass_time(t)},{cls.format_ass_time(b)},Countdown,,0,0,0,,"
+                f"{{\\pos(70,170)\\an7}}{min(9, num)}"
             )
-
-        # THEN (setup) / NOW (payoff) story beats above the subtitles.
-        then_a = min(float(countdown_seconds), mid)
-        if mid > then_a:
-            events.append(f"Dialogue: 2,{cls.format_ass_time(then_a)},{cls.format_ass_time(mid)},Beat,,0,0,0,,{{\\pos(540,1040)}}THEN")
-        events.append(f"Dialogue: 2,{cls.format_ass_time(mid)},{end_str},Beat,,0,0,0,,{{\\pos(540,1040)}}NOW")
+            t, num = b, num + 1
 
         # Plain game-style subtitles, grouped into short readable lines.
         cues: List[List[Dict[str, Any]]] = []
@@ -590,6 +588,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     key=lambda i: abs(len(" ".join(toks[:i])) - len(" ".join(toks[i:]))),
                 )
                 text = " ".join(toks[:split]) + "\\N" + " ".join(toks[split:])
+            events.append(
+                f"Dialogue: 2,{cls.format_ass_time(a)},{cls.format_ass_time(b)},Beat,,0,0,0,,"
+                f"{{\\pos(540,1040)}}{cls._escape_ass_text(cls._keyword([x['w'] for x in cue]))}"
+            )
             events.append(
                 f"Dialogue: 2,{cls.format_ass_time(a)},{cls.format_ass_time(b)},GameSub,,0,0,0,,"
                 f"{{\\pos(540,1215)}}{text}"
