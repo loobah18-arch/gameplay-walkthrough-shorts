@@ -376,5 +376,18 @@
     "window": "124-215",
     "published": false,
     "status": "explainer_artifact"
+  },
+  {
+    "timestamp": "2026-12-19T20:03:19.115898+00:00",
+    "title": " explainer",
+    "game_name": "Uncharted 4",
+    "drive_file": "uncharted_4.mp4",
+    "gdrive_file_id": "1OGY4uKR-sPJr-nQ_6vQUikXNpyGFMwj3",
+    "source_video_id": "1OGY4uKR-sPJr-nQ_6vQUikXNpyGFMwj3",
+    "source_name": "uncharted_4.mp4",
+    "file": "mission_explainer.mp4",
+    "window": "497-580",
+    "published": false,
+    "status": "explainer_artifact"
   }
 ]
