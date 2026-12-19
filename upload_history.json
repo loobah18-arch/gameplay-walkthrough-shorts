@@ -363,5 +363,18 @@
     "file": "mission_explainer.mp4",
     "published": false,
     "status": "explainer_artifact"
+  },
+  {
+    "timestamp": "2026-12-19T13:15:29.234759+00:00",
+    "title": "the quiet house explainer",
+    "game_name": "The Last of Us",
+    "drive_file": "the_last_of_us.mp4",
+    "gdrive_file_id": "1-cpCteu-1vZdu37-ILphYoPju0rYocyY",
+    "source_video_id": "1-cpCteu-1vZdu37-ILphYoPju0rYocyY",
+    "source_name": "the_last_of_us.mp4",
+    "file": "mission_explainer.mp4",
+    "window": "124-215",
+    "published": false,
+    "status": "explainer_artifact"
   }
 ]
