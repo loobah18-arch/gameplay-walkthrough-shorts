@@ -180,8 +180,180 @@ def piper_narrate(text: str, wav_path: str, length_scale: float = 1.08, pause: f
     return words_from_sentences(timed)
 
 
+def _load_env_file(path: str) -> None:
+    """Load KEY=VALUE lines into os.environ without overwriting (values never logged)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+    except OSError:
+        pass
+
+
+def elevenlabs_available() -> bool:
+    _load_env_file(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env"))
+    return bool(os.environ.get("ELEVENLABS_API_KEY") and os.environ.get("ELEVENLABS_VOICE_ID"))
+
+
+def words_from_alignment(alignment: dict) -> List[dict]:
+    """ElevenLabs character alignment -> timed words (tags stripped), as in-this-town words.py."""
+    chars = alignment.get("characters", [])
+    starts = alignment.get("character_start_times_seconds", [])
+    ends = alignment.get("character_end_times_seconds", [])
+    words: List[dict] = []
+    cur: Optional[dict] = None
+    intag = False
+    for c, s, e in zip(chars, starts, ends):
+        if c == "[":
+            intag = True
+            continue
+        if c == "]":
+            intag = False
+            continue
+        if intag:
+            continue
+        if c.isspace():
+            if cur:
+                words.append(cur)
+                cur = None
+            continue
+        if cur is None:
+            cur = {"w": c, "s": float(s), "e": float(e)}
+        else:
+            cur["w"] += c
+            cur["e"] = float(e)
+    if cur:
+        words.append(cur)
+    return [w for w in words if w["w"].strip(".,?!\"':;")]
+
+
+def elevenlabs_narrate(text: str, mp3_path: str, model: str = "eleven_v3") -> List[dict]:
+    """One ElevenLabs take with timestamps (same settings as in-this-town gen_take.mjs)."""
+    import urllib.error
+    import urllib.request
+
+    _load_env_file(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env"))
+    key = os.environ.get("ELEVENLABS_API_KEY", "")
+    voice = os.environ.get("ELEVENLABS_VOICE_ID", "")
+    if not key or not voice:
+        raise RuntimeError("ELEVENLABS_API_KEY / ELEVENLABS_VOICE_ID not set (env or repo-root .env)")
+    body = json.dumps({
+        "text": text,
+        "model_id": model,
+        "voice_settings": {"stability": 0.5, "similarity_boost": 0.75},
+    }).encode()
+    req = urllib.request.Request(
+        f"https://api.elevenlabs.io/v1/text-to-speech/{voice}/with-timestamps?output_format=mp3_44100_128",
+        data=body,
+        headers={"xi-api-key": key, "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            payload = json.loads(r.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"ElevenLabs HTTP {e.code}: {e.read()[:200]!r}")
+    import base64
+
+    with open(mp3_path, "wb") as f:
+        f.write(base64.b64decode(payload.get("audio_base64", "")))
+    return words_from_alignment(payload.get("alignment", {}))
+
+
+def plan_humanize_cuts(silences: Sequence[Tuple[float, float]], words: List[dict],
+                       long_pauses: Optional[dict] = None) -> List[Tuple[float, float]]:
+    """Silence segments to remove (tighten3 targets): sentence-end gaps keep
+    0.09s, mid-sentence 0.04s, optional longer pauses before reveal words.
+    Cuts are taken from each silence's middle, keeping GUARD air by speech."""
+    guard = 0.02
+    long_pauses = long_pauses or {}
+    cuts: List[Tuple[float, float]] = []
+    if not words:
+        return cuts
+    for s0, e0 in silences:
+        if e0 <= s0 or s0 < words[0]["s"] - 0.05 or s0 > words[-1]["e"]:
+            continue
+        nxt = next((i for i, w in enumerate(words) if w["s"] >= s0 - 0.08), len(words) - 1)
+        prev = words[nxt - 1]["w"] if nxt > 0 else ""
+        if nxt in long_pauses:
+            tg = long_pauses[nxt]
+        elif prev and prev[-1] in '.!?:"':
+            tg = 0.09
+        else:
+            tg = 0.04
+        lo, hi = s0 + guard, e0 - guard
+        if hi - lo > tg:
+            mid = (lo + hi) / 2
+            half = (hi - lo - tg) / 2
+            cuts.append((round(mid - half, 4), round(mid + half, 4)))
+    return cuts
+
+
+def humanize_take(src_path: str, words: List[dict], out_wav: str, tempo: float = 1.0) -> List[dict]:
+    """tighten3 humanizer: shrink measured silences to targets, tempo-stretch,
+    remap word times. Returns remapped words; writes tightened wav."""
+    import numpy as np
+
+    sr = 48000
+    raw = subprocess.run(
+        ["ffmpeg", "-v", "quiet", "-i", src_path, "-ac", "1", "-ar", str(sr), "-f", "f32le", "-"],
+        capture_output=True, check=True,
+    ).stdout
+    audio = np.frombuffer(raw, np.float32).copy().astype(np.float64)
+    log = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-i", src_path, "-af", "silencedetect=n=-36dB:d=0.06",
+         "-f", "null", "-"],
+        capture_output=True, text=True,
+    ).stderr
+    starts = [float(x) for x in re.findall(r"silence_start:\s*([\d.]+)", log)]
+    ends = [float(x) for x in re.findall(r"silence_end:\s*([\d.]+)", log)]
+    cuts = plan_humanize_cuts(list(zip(starts, ends)), words)
+    head = max(0.0, words[0]["s"] - 0.05) if words else 0.0
+    keep: List[Tuple[float, float]] = []
+    cur = head
+    for c0, c1 in cuts:
+        keep.append((cur, c0))
+        cur = c1
+    keep.append((cur, min(len(audio) / sr, (words[-1]["e"] + 0.35) if words else len(audio) / sr)))
+    fade = int(0.006 * sr)
+    segs = []
+    for s, e in keep:
+        x = audio[int(s * sr):int(e * sr)].copy()
+        if len(x) > 2 * fade:
+            x[:fade] *= np.linspace(0, 1, fade)
+            x[-fade:] *= np.linspace(1, 0, fade)
+        if len(x):
+            segs.append(x)
+    y = np.concatenate(segs) if segs else audio
+
+    def mapt(t: float) -> float:
+        removed = sum(min(c1, max(t, c0)) - c0 for c0, c1 in cuts if t > c0)
+        return round(max(0.0, (t - head - removed) / tempo), 3)
+
+    import wave as _wave
+
+    tmp = out_wav.replace(".wav", "_pre.wav")
+    with _wave.open(tmp, "wb") as f:
+        f.setnchannels(1)
+        f.setsampwidth(2)
+        f.setframerate(sr)
+        f.writeframes((np.clip(y, -1, 1) * 32767).astype(np.int16).tobytes())
+    if tempo and abs(float(tempo) - 1.0) > 1e-9:
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", tmp, "-af", f"atempo={tempo}", out_wav], check=True)
+    else:
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", tmp, "-c:a", "pcm_s16le", out_wav], check=True)
+    return [{"w": w["w"], "s": mapt(w["s"]), "e": mapt(w["e"])} for w in words]
+
+
 def tts_narrate(text: str, engine: str, voice: str, out_path: str) -> List[dict]:
-    """Dispatch narration: Piper (human neural voice) preferred, Edge fallback."""
+    """Dispatch narration: ElevenLabs (in-this-town voice) preferred, then
+    Piper, then Edge. Availability decides in auto mode."""
+    if engine == "elevenlabs" or (engine == "auto" and elevenlabs_available()):
+        return elevenlabs_narrate(text, out_path)
     if engine == "piper" or (engine == "auto" and piper_available()):
         return piper_narrate(text, out_path)
     return edge_narrate(text, voice, out_path)
@@ -327,6 +499,7 @@ def build_explainer(source: str, output: str, script: Optional[str] = None,
                     mission_window: Optional[Tuple[float, float]] = None,
                     source_words: Optional[List[dict]] = None,
                     engine: str = "auto",
+                    tempo: float = 1.0,
                     tail_seconds: float = 18.0,
                     game_bed_volume: float = 0.0,
                     workdir: Optional[str] = None) -> str:
@@ -349,9 +522,12 @@ def build_explainer(source: str, output: str, script: Optional[str] = None,
 
     workdir = workdir or os.path.join(os.path.dirname(os.path.abspath(output)), "explainer_work")
     os.makedirs(workdir, exist_ok=True)
-    use_piper = engine == "piper" or (engine == "auto" and piper_available())
-    narr_path = os.path.join(workdir, "narration.wav" if use_piper else "narration.mp3")
-    words = tts_narrate(script, engine, voice, narr_path)
+    use_piper = engine == "piper" or (engine == "auto" and piper_available() and not elevenlabs_available())
+    raw_narr = os.path.join(workdir, "narration_raw.wav" if use_piper else "narration_raw.mp3")
+    words = tts_narrate(script, engine, voice, raw_narr)
+    narr_path = os.path.join(workdir, "narration.wav")
+    words = humanize_take(raw_narr, words, narr_path, tempo=tempo)
+    print(f"🎚️ Humanized take (tighten3, tempo={tempo}) -> {len(words)} timed words")
     cues = group_words(words)
     narr_end = words[-1]["e"] + 0.4 if words else 10.0
     print(f"🎙️ Narration: {len(words)} words, {len(cues)} beats, {narr_end:.1f}s")
@@ -445,8 +621,13 @@ def build_explainer(source: str, output: str, script: Optional[str] = None,
 
     # Audio: narration only (no bed/music by default), then tail clips'
     # original audio. game_bed_volume > 0 re-enables the ducked bed.
-    def _loudnorm(src_path: str, dst_path: str, extra_filter: str = "") -> None:
-        af = f"aresample=48000{extra_filter},loudnorm=I=-14:TP=-1.5:LRA=11" if not extra_filter else extra_filter
+    def _loudnorm(src_path: str, dst_path: str, polish: bool = False) -> None:
+        if polish:
+            # in-this-town voice polish: clean low end, gentle compression, -14 LUFS.
+            af = ("highpass=f=70,acompressor=threshold=-24dB:ratio=3:attack=5:release=80:makeup=1,"
+                  "aresample=48000,loudnorm=I=-14:TP=-1.5:LRA=11")
+        else:
+            af = "aresample=48000,loudnorm=I=-14:TP=-1.5:LRA=11"
         subprocess.run(
             ["ffmpeg", "-v", "error", "-y", "-i", src_path, "-af", af,
              "-ac", "2", "-ar", "48000", dst_path],
@@ -472,9 +653,9 @@ def build_explainer(source: str, output: str, script: Optional[str] = None,
              "-map", "[a]", "-ar", "48000", bed_mix],
             check=True,
         )
-        _loudnorm(bed_mix, narr48)
+        _loudnorm(bed_mix, narr48, polish=True)
     else:
-        _loudnorm(narr_path, narr48)
+        _loudnorm(narr_path, narr48, polish=True)
 
     audio_parts = [narr48]
     if tail_audio_parts:
@@ -524,8 +705,9 @@ def main(argv=None) -> int:
     p.add_argument("source", help="Long gameplay video containing the mission")
     p.add_argument("--output", default="output/mission_explainer.mp4")
     p.add_argument("--voice", default="en-US-ChristopherNeural")
-    p.add_argument("--engine", default="auto", choices=["auto", "piper", "edge"],
-                   help="Narration engine (piper = human neural voice, edge = Edge TTS)")
+    p.add_argument("--engine", default="auto", choices=["auto", "elevenlabs", "piper", "edge"],
+                   help="Narration engine (elevenlabs = in-this-town voice, piper/edge = fallbacks)")
+    p.add_argument("--tempo", type=float, default=1.0, help="Humanizer tempo stretch (1.0 = silences only)")
     p.add_argument("--script", default="", help="Explanation script text (else auto-written)")
     p.add_argument("--script-file", default="", help="File containing the explanation script")
     p.add_argument("--transcript-file", default="", help="Mission transcript text file for auto-script")

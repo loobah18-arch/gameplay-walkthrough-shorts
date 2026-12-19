@@ -4,7 +4,9 @@ from core.mission_explainer import (
     detect_mission_window,
     group_words,
     pick_matched_start,
+    plan_humanize_cuts,
     plan_tail_clips,
+    words_from_alignment,
     words_from_sentences,
     write_mission_script,
 )
@@ -73,6 +75,39 @@ class TestMissionExplainer(unittest.TestCase):
         for a, b in clips:
             self.assertLessEqual(b, 100.0)
             self.assertAlmostEqual(b - a, 3.0, places=1)
+
+    def test_words_from_alignment_strips_tags(self):
+        def align(text):
+            chars, ss, ee = [], [], []
+            t = 0.0
+            for ch in text:
+                chars.append(ch)
+                ss.append(round(t, 3))
+                t += 0.05
+                ee.append(round(t, 3))
+            return {"characters": chars,
+                    "character_start_times_seconds": ss,
+                    "character_end_times_seconds": ee}
+
+        words = words_from_alignment(align("[whispers] Never save Nicole."))
+        joined = " ".join(w["w"] for w in words)
+        self.assertNotIn("whispers", joined)
+        self.assertEqual(words[0]["w"], "Never")
+        self.assertEqual(words[-1]["w"], "Nicole.")
+
+    def test_plan_humanize_cuts_targets(self):
+        words = [
+            {"w": "Done.", "s": 0.0, "e": 0.5},
+            {"w": "Next", "s": 1.5, "e": 1.8},
+            {"w": "word", "s": 1.9, "e": 2.2},
+        ]
+        # 1.0s silence after a sentence end -> keep 0.09 + guards trimmed from middle.
+        cuts = plan_humanize_cuts([(0.55, 1.45)], words)
+        self.assertEqual(len(cuts), 1)
+        removed = cuts[0][1] - cuts[0][0]
+        self.assertAlmostEqual(removed, (1.45 - 0.02) - (0.55 + 0.02) - 0.09, places=2)
+        # Short mid-sentence silence under target is untouched.
+        self.assertEqual(plan_humanize_cuts([(1.82, 1.88)], words), [])
 
     def test_beat_pops_when_keyword_is_spoken(self):
         import os
