@@ -597,9 +597,16 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     key=lambda i: abs(len(" ".join(toks[:i])) - len(" ".join(toks[i:]))),
                 )
                 text = " ".join(toks[:split]) + "\\N" + " ".join(toks[split:])
+            # Beat pops when the keyword word itself is spoken, not at cue start.
+            kw = cls._keyword([x["w"] for x in cue])
+            kw_start = a
+            for x in cue:
+                if x["w"] == kw:
+                    kw_start = x["s"]
+                    break
             events.append(
-                f"Dialogue: 2,{cls.format_ass_time(a)},{cls.format_ass_time(b)},Beat,,0,0,0,,"
-                f"{{\\pos(540,{beat_y})}}{cls._escape_ass_text(cls._keyword([x['w'] for x in cue]))}"
+                f"Dialogue: 2,{cls.format_ass_time(kw_start)},{cls.format_ass_time(b)},Beat,,0,0,0,,"
+                f"{{\\pos(540,{beat_y})}}{cls._escape_ass_text(kw)}"
             )
             if plain_subs:
                 events.append(

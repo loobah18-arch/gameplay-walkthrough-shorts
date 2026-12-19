@@ -1013,7 +1013,7 @@ def cmd_mission_explainer(args):
     out = build_explainer(
         args.source, args.output, script=script or None, transcript=transcript,
         game=args.game, mission=args.mission, voice=args.voice, mission_window=window,
-        source_words=source_words,
+        source_words=source_words, engine=getattr(args, "engine", "auto"),
     )
     print(f"✅ Mission explainer rendered: {out}")
 
@@ -1125,7 +1125,8 @@ def main():
     )
     p_exp.add_argument("source", help="Long gameplay video containing the mission")
     p_exp.add_argument("--output", default="output/mission_explainer.mp4", help="Output MP4 path")
-    p_exp.add_argument("--voice", default="en-US-ChristopherNeural", help="Edge TTS voice id")
+    p_exp.add_argument("--voice", default="en-US-ChristopherNeural", help="Edge TTS voice id (edge engine)")
+    p_exp.add_argument("--engine", default="auto", choices=["auto", "piper", "edge"], help="Narration engine")
     p_exp.add_argument("--script", default="", help="Explanation script text (else auto-written)")
     p_exp.add_argument("--script-file", default="", help="File containing the script")
     p_exp.add_argument("--transcript-file", default="", help="Mission transcript file for auto-script")

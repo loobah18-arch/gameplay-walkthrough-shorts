@@ -63,6 +63,28 @@ class TestMissionExplainer(unittest.TestCase):
                                  cuts=[], w0=0.0, w1=74.0, fallback=10.0)
         self.assertEqual(got, 10.0)
 
+    def test_beat_pops_when_keyword_is_spoken(self):
+        import os
+        import tempfile
+        from core.subtitle_builder import SubtitleBuilder
+
+        words = [
+            {"w": "HELD", "s": 0.0, "e": 0.3},
+            {"w": "IN", "s": 0.35, "e": 0.45},
+            {"w": "THE", "s": 0.5, "e": 0.7},
+            {"w": "BASEMENT", "s": 0.8, "e": 1.4},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            out_path = os.path.join(td, "sync.ass")
+            SubtitleBuilder.generate_gta_ass(
+                words, out_path, aspect_ratio_key="vertical_blurred_square",
+                max_duration=5.0, hook=None, plain_subs=False,
+            )
+            with open(out_path, encoding="utf-8") as f:
+                content = f.read()
+        self.assertIn("Dialogue: 2,0:00:00.80", content)
+        self.assertIn("}BASEMENT", content)
+
     def test_fallback_script_mentions_mission(self):
         script = write_mission_script("Detroit: Become Human", "interrogation",
                                       "Connor interrogates the deviant android in the basement")

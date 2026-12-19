@@ -92,7 +92,7 @@ def words_from_sentences(sentences: Sequence[Tuple[str, float, float]]) -> List[
     return [w for w in words if w["w"]]
 
 
-def tts_narrate(text: str, voice: str, mp3_path: str) -> List[dict]:
+def edge_narrate(text: str, voice: str, mp3_path: str) -> List[dict]:
     """Edge TTS: writes mp3, returns timed words from sentence boundaries."""
     import edge_tts
 
@@ -113,6 +113,78 @@ def tts_narrate(text: str, voice: str, mp3_path: str) -> List[dict]:
     if not sentences:
         raise RuntimeError("Edge TTS returned no sentence boundaries (network?)")
     return words_from_sentences(sentences)
+
+
+def _piper_paths() -> Tuple[str, str, str]:
+    base = os.path.join(os.environ.get("TMPDIR", ""), "piper")
+    piper_dir = os.environ.get("PIPER_DIR", os.path.join(base, "piper"))
+    model = os.environ.get("PIPER_MODEL", os.path.join(base, "en_US-lessac-medium.onnx"))
+    loader = os.path.join(os.environ.get("PREFIX", ""), "glibc/lib/ld-linux-aarch64.so.1")
+    return piper_dir, model, loader
+
+
+def piper_available() -> bool:
+    piper_dir, model, loader = _piper_paths()
+    return bool(loader and os.path.isfile(loader)
+                and os.path.isfile(os.path.join(piper_dir, "piper"))
+                and os.path.isfile(model))
+
+
+def piper_narrate(text: str, wav_path: str, length_scale: float = 1.08, pause: float = 0.25) -> List[dict]:
+    """Piper neural voice, sentence by sentence (exact timings).
+
+    Voices are downloaded once to $TMPDIR/piper (binary + en_US-lessac-medium
+    model); the binary runs via the Termux glibc loader.
+    """
+    piper_dir, model, loader = _piper_paths()
+    if not piper_available():
+        raise RuntimeError("Piper not installed (see piper_narrate docstring paths)")
+    env = dict(os.environ)
+    env["LD_LIBRARY_PATH"] = piper_dir + os.pathsep + env.get("LD_LIBRARY_PATH", "")
+    env["ESPEAK_DATA_PATH"] = os.path.join(piper_dir, "espeak-ng-data")
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", text.strip()) if s.strip()]
+    workdir = os.path.dirname(os.path.abspath(wav_path))
+    parts: List[str] = []
+    timed: List[Tuple[str, float, float]] = []
+    offset = 0.0
+    silence = os.path.join(workdir, "pause.wav")
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"anullsrc=r=22050:cl=mono",
+         "-t", str(pause), silence],
+        check=True,
+    )
+    for i, sent in enumerate(sentences):
+        part = os.path.join(workdir, f"sent_{i:02d}.wav")
+        subprocess.run(
+            [loader, os.path.join(piper_dir, "piper"), "--model", model,
+             "--length-scale", str(length_scale), "--output_file", part],
+            input=(sent + "\n").encode(), env=env, check=True,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        dur = probe_duration(part)
+        timed.append((sent, offset, dur))
+        parts.append(part)
+        offset += dur
+        if i < len(sentences) - 1:
+            parts.append(silence)
+            offset += pause
+    list_path = os.path.join(workdir, "narr_parts.txt")
+    with open(list_path, "w", encoding="utf-8") as f:
+        for part in parts:
+            f.write(f"file '{part.replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'\n")
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", list_path,
+         "-c:a", "pcm_s16le", "-ar", "22050", "-ac", "1", wav_path],
+        check=True,
+    )
+    return words_from_sentences(timed)
+
+
+def tts_narrate(text: str, engine: str, voice: str, out_path: str) -> List[dict]:
+    """Dispatch narration: Piper (human neural voice) preferred, Edge fallback."""
+    if engine == "piper" or (engine == "auto" and piper_available()):
+        return piper_narrate(text, out_path)
+    return edge_narrate(text, voice, out_path)
 
 
 def write_mission_script(game: str, mission: str, transcript: str) -> str:
@@ -191,6 +263,7 @@ def build_explainer(source: str, output: str, script: Optional[str] = None,
                     voice: str = "en-US-ChristopherNeural",
                     mission_window: Optional[Tuple[float, float]] = None,
                     source_words: Optional[List[dict]] = None,
+                    engine: str = "auto",
                     workdir: Optional[str] = None) -> str:
     """Render a narrated one-mission explainer Short (see module docstring)."""
     if not os.path.isfile(source):
@@ -207,8 +280,9 @@ def build_explainer(source: str, output: str, script: Optional[str] = None,
 
     workdir = workdir or os.path.join(os.path.dirname(os.path.abspath(output)), "explainer_work")
     os.makedirs(workdir, exist_ok=True)
-    mp3_path = os.path.join(workdir, "narration.mp3")
-    words = tts_narrate(script, voice, mp3_path)
+    use_piper = engine == "piper" or (engine == "auto" and piper_available())
+    narr_path = os.path.join(workdir, "narration.wav" if use_piper else "narration.mp3")
+    words = tts_narrate(script, engine, voice, narr_path)
     cues = group_words(words)
     narr_end = words[-1]["e"] + 0.4 if words else 10.0
     print(f"🎙️ Narration: {len(words)} words, {len(cues)} beats, {narr_end:.1f}s")
@@ -274,7 +348,7 @@ def build_explainer(source: str, output: str, script: Optional[str] = None,
     )
     mixed = os.path.join(workdir, "mixed.wav")
     subprocess.run(
-        ["ffmpeg", "-v", "error", "-y", "-i", mp3_path, "-i", game_wav,
+        ["ffmpeg", "-v", "error", "-y", "-i", narr_path, "-i", game_wav,
          "-filter_complex",
          f"[0:a]aresample=48000,asplit[narr][sc];"
          f"[1:a]volume=0.12,apad,atrim=0:{narr_end:.2f}[bed0];"
@@ -302,6 +376,8 @@ def main(argv=None) -> int:
     p.add_argument("source", help="Long gameplay video containing the mission")
     p.add_argument("--output", default="output/mission_explainer.mp4")
     p.add_argument("--voice", default="en-US-ChristopherNeural")
+    p.add_argument("--engine", default="auto", choices=["auto", "piper", "edge"],
+                   help="Narration engine (piper = human neural voice, edge = Edge TTS)")
     p.add_argument("--script", default="", help="Explanation script text (else auto-written)")
     p.add_argument("--script-file", default="", help="File containing the explanation script")
     p.add_argument("--transcript-file", default="", help="Mission transcript text file for auto-script")
@@ -330,7 +406,7 @@ def main(argv=None) -> int:
     out = build_explainer(
         args.source, args.output, script=script or None, transcript=transcript,
         game=args.game, mission=args.mission, voice=args.voice, mission_window=window,
-        source_words=source_words,
+        source_words=source_words, engine=args.engine,
     )
     print(f"✅ Mission explainer rendered: {out}")
     return 0
