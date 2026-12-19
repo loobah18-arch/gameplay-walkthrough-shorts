@@ -32,6 +32,11 @@ Rules:
 - Walk through what happens in order: the goal, the preparation, the danger, the choice, the outcome.
 - Use names and details from the transcript when given. Do not invent facts not in the transcript.
 - No questions to the viewer, no hashtags, no emojis, no game title in the first sentence.
+- Sound like a person telling a friend, not an AI essay (humanizer rules):
+  plain familiar words, contractions, varied sentence lengths, one short punch sentence max.
+  No staged openers ("in this video", "let's dive in", "did you know"), no stock words
+  (delve, tapestry, furthermore, moreover, seamless, thrilled, game-changer, fascinating),
+  no not-X-but-Y contrasts, no forced lists of three, no sales talk.
 
 Reply with JSON only: {"script": "..."}"""
 
@@ -360,14 +365,15 @@ def kokoro_speeds(count: int) -> List[float]:
 
 
 def sentence_pauses(sentences: Sequence[str]) -> List[float]:
-    """Pause after each sentence (midwest make_narration): punch lines breathe longer."""
+    """Pause after each sentence (midwest make_narration, tightened to the
+    locked voice rule: pauses almost none, short beat only at punch lines)."""
     pauses = []
     for sent in sentences:
         words = sent.split()
         if sent.rstrip().endswith("!") or len(words) <= 5:
-            pauses.append(0.55)
+            pauses.append(0.20)
         else:
-            pauses.append(0.22)
+            pauses.append(0.10)
     return pauses
 
 
@@ -426,6 +432,37 @@ def resolve_engine(engine: str) -> str:
     if engine == "piper" or (engine == "auto" and piper_available()):
         return "piper"
     return "edge"
+
+
+def pace_tempo(word_count: int, duration_s: float, target_wpm: float = 205.0,
+               max_tempo: float = 1.18) -> float:
+    """Tempo needed to reach the locked 200-230 wpm pace (1.0 when already there)."""
+    if word_count <= 0 or duration_s <= 0:
+        return 1.0
+    wpm = word_count / (duration_s / 60.0)
+    if wpm >= target_wpm:
+        return 1.0
+    return round(min(max_tempo, target_wpm / wpm), 3)
+
+
+def fit_pace(wav_path: str, words: List[dict], out_wav: str,
+             target_wpm: float = 205.0, max_tempo: float = 1.18) -> List[dict]:
+    """Speed up only as much as needed to reach pace (locked voice rule,
+    after silence trimming). Returns time-scaled words."""
+    duration = probe_duration(wav_path)
+    tempo = pace_tempo(len(words), duration, target_wpm, max_tempo)
+    print(f"⏱️ Pace: {len(words)} words / {duration:.1f}s = "
+          f"{len(words) / max(duration, 0.01) * 60:.0f} wpm -> tempo {tempo}")
+    if tempo <= 1.0:
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", wav_path,
+                        "-c:a", "pcm_s16le", out_wav], check=True)
+        return words
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-i", wav_path, "-af", f"atempo={tempo}",
+         "-c:a", "pcm_s16le", out_wav],
+        check=True,
+    )
+    return [{"w": w["w"], "s": round(w["s"] / tempo, 3), "e": round(w["e"] / tempo, 3)} for w in words]
 
 
 def tts_narrate(text: str, engine: str, voice: str, out_path: str) -> List[dict]:
@@ -608,18 +645,14 @@ def build_explainer(source: str, output: str, script: Optional[str] = None,
     ext = "wav" if resolved in ("kokoro", "piper") else "mp3"
     raw_narr = os.path.join(workdir, f"narration_raw.{ext}")
     words = tts_narrate(script, engine, voice, raw_narr)
+    # Locked voice rule: trim silences first, then speed up only as much
+    # as needed to reach ~205 wpm. Applied to every engine incl. Kokoro
+    # (its speed variation stays; dead air between words does not).
+    tight_path = os.path.join(workdir, "narration_tight.wav")
+    words = humanize_take(raw_narr, words, tight_path, tempo=1.0)
     narr_path = os.path.join(workdir, "narration.wav")
-    if resolved == "kokoro":
-        # Kokoro pacing (speeds/pauses) is already the humanizer; tightening
-        # would shrink its deliberate pauses back to flat targets.
-        subprocess.run(
-            ["ffmpeg", "-v", "error", "-y", "-i", raw_narr, "-c:a", "pcm_s16le", narr_path],
-            check=True,
-        )
-        print(f"🎙️ Kokoro {KOKORO_VOICE} narration (midwest pacing kept as-is)")
-    else:
-        words = humanize_take(raw_narr, words, narr_path, tempo=tempo)
-        print(f"🎚️ Humanized take (tighten3, tempo={tempo}) -> {len(words)} timed words")
+    words = fit_pace(tight_path, words, narr_path)
+    print(f"🎚️ Humanized take ({resolved}, tighten3 + pace fit) -> {len(words)} timed words")
     cues = group_words(words)
     narr_end = words[-1]["e"] + 0.4 if words else 10.0
     print(f"🎙️ Narration: {len(words)} words, {len(cues)} beats, {narr_end:.1f}s")

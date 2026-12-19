@@ -4,6 +4,7 @@ from core.mission_explainer import (
     detect_mission_window,
     group_words,
     kokoro_speeds,
+    pace_tempo,
     pick_matched_start,
     plan_humanize_cuts,
     plan_tail_clips,
@@ -122,7 +123,12 @@ class TestMissionExplainer(unittest.TestCase):
             "Run.",
             "Then a phone starts ringing on the floor.",
         ])
-        self.assertEqual(pauses, [0.22, 0.55, 0.55, 0.22])
+        self.assertEqual(pauses, [0.10, 0.20, 0.20, 0.10])
+
+    def test_pace_tempo_targets_205_wpm(self):
+        self.assertEqual(pace_tempo(74, 28.4), 1.18)   # 156 wpm -> capped speedup
+        self.assertEqual(pace_tempo(100, 25.0), 1.0)   # 240 wpm already fast
+        self.assertAlmostEqual(pace_tempo(90, 27.0), 1.025, places=3)  # 200 wpm
 
     def test_beat_pops_when_keyword_is_spoken(self):
         import os
