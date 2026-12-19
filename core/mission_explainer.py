@@ -731,8 +731,35 @@ def fetch_drive_window_ex(file_ref: str, out_path: str, window_seconds: float = 
     if not match:
         raise FileNotFoundError(f"Drive file not found: {file_ref} (folder has {[v.get('name') for v in vids]})")
     url = f"https://drive.usercontent.google.com/download?id={match['id']}&export=download&confirm=t"
+    proc = None
+
+    def _stop_serve() -> None:
+        nonlocal proc
+        if proc is not None:
+            try:
+                from core.gdrive_source import stop_rclone_serve
+
+                stop_rclone_serve(proc)
+            except Exception:
+                pass
+            proc = None
+
+    try:
+        from core.gdrive_source import rclone_config_path as _rcp
+        from core.gdrive_source import start_rclone_serve as _serve
+
+        if _rcp():
+            proc, base = _serve()
+            if base and match.get("name"):
+                import urllib.parse
+
+                url = f"{base}/{urllib.parse.quote(match['name'])}"
+                print("☁️ Using authenticated rclone serve for Drive file")
+    except Exception:
+        proc = None
     duration = probe_duration(url)
     if duration <= 0:
+        _stop_serve()
         raise RuntimeError(f"could not probe Drive file {match.get('name')}")
     scanned = min(duration, scan_seconds)
     cuts = scene_times(url, limit_seconds=scanned)
@@ -750,12 +777,14 @@ def fetch_drive_window_ex(file_ref: str, out_path: str, window_seconds: float = 
     for attempt in range(3):
         res = subprocess.run(cmd, capture_output=True, text=True)
         if res.returncode == 0 and os.path.isfile(out_path):
+            _stop_serve()
             return out_path, (match or {})
         last_err = (res.stderr or "")[-400:]
         print(f"⚠️ Drive window cut attempt {attempt + 1} failed: {last_err.strip()[-200:]}")
         import time as _time
 
         _time.sleep(5)
+    _stop_serve()
     raise RuntimeError(f"Drive window cut failed after 3 attempts: {last_err}")
 
 

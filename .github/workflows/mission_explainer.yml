@@ -66,6 +66,8 @@ jobs:
           MISSION_NAME: ${{ inputs.mission }}
           SCRIPT_TEXT: ${{ inputs.script }}
           GDRIVE_FOLDER_ID: ${{ vars.GDRIVE_FOLDER_ID }}
+          RCLONE_CONFIG: ${{ secrets.RCLONE_CONFIG }}
+          GDRIVE_RCLONE_REMOTE: gdrive
           ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
           ELEVENLABS_VOICE_ID: ${{ secrets.ELEVENLABS_VOICE_ID }}
         run: |
