@@ -740,14 +740,23 @@ def fetch_drive_window_ex(file_ref: str, out_path: str, window_seconds: float = 
     a, b = max(0.0, w0 - 3.0), min(duration, w1 + 3.0)
     print(f"☁️ Drive mission window {a:.0f}s-{b:.0f}s of {match.get('name')} ({duration:.0f}s)")
     os.makedirs(os.path.dirname(os.path.abspath(out_path)) or ".", exist_ok=True)
-    subprocess.run(
-        ["ffmpeg", "-v", "error", "-y", "-ss", str(round(a, 2)), "-i", url,
-         "-t", str(round(b - a, 2)),
-         "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
-         "-c:a", "aac", "-ar", "48000", "-ac", "2", out_path],
-        check=True,
-    )
-    return out_path, (match or {})
+    cmd = ["ffmpeg", "-v", "error", "-y"]
+    if a > 0:
+        cmd += ["-ss", str(round(a, 2))]
+    cmd += ["-i", url, "-t", str(round(b - a, 2)),
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-ar", "48000", "-ac", "2", out_path]
+    last_err = ""
+    for attempt in range(3):
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode == 0 and os.path.isfile(out_path):
+            return out_path, (match or {})
+        last_err = (res.stderr or "")[-400:]
+        print(f"⚠️ Drive window cut attempt {attempt + 1} failed: {last_err.strip()[-200:]}")
+        import time as _time
+
+        _time.sleep(5)
+    raise RuntimeError(f"Drive window cut failed after 3 attempts: {last_err}")
 
 
 def fetch_drive_window(file_ref: str, out_path: str, window_seconds: float = 85.0,
