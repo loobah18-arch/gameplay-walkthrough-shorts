@@ -9,7 +9,6 @@ from core.mission_explainer import (
     pick_unused_video,
     plan_humanize_cuts,
     plan_tail_clips,
-    sentence_pauses,
     words_from_alignment,
     words_from_sentences,
     write_mission_script,
@@ -118,13 +117,6 @@ class TestMissionExplainer(unittest.TestCase):
         self.assertEqual(speeds[3], 1.10)   # rush peak from midwest SPEEDS
         self.assertEqual(speeds[10], 0.90)  # slower ending
         self.assertEqual(speeds[11], 0.97)  # DEFAULT_SPEED beyond the table
-        pauses = sentence_pauses([
-            "Jason tries to stay calm in the room.",
-            "Stop!",
-            "Run.",
-            "Then a phone starts ringing on the floor.",
-        ])
-        self.assertEqual(pauses, [0.10, 0.20, 0.20, 0.10])
 
     def test_pace_tempo_targets_205_wpm(self):
         self.assertEqual(pace_tempo(74, 28.4), 1.18)   # 156 wpm -> capped speedup
@@ -177,6 +169,39 @@ class TestMissionExplainer(unittest.TestCase):
                                       "Connor interrogates the deviant android in the basement")
         self.assertIn("interrogation", script.lower())
         self.assertGreaterEqual(len(script.split()), 40)
+
+
+    def test_humanize_take_end_to_end(self):
+        import shutil
+        import wave
+
+        if not shutil.which("ffmpeg"):
+            self.skipTest("ffmpeg not available")
+        import numpy as np
+        import tempfile, os
+        from core.mission_explainer import fit_pace, humanize_take, probe_duration
+
+        sr = 48000
+        # two bursts with a long silence between (should shrink to ~0.09s)
+        a = (np.sin(2 * np.pi * 220 * np.arange(int(sr * 0.8)) / sr) * 0.5).astype(np.float32)
+        gap = np.zeros(int(sr * 0.9), dtype=np.float32)
+        b = (np.sin(2 * np.pi * 330 * np.arange(int(sr * 0.8)) / sr) * 0.5).astype(np.float32)
+        y = np.concatenate([a, gap, b])
+        with tempfile.TemporaryDirectory() as td:
+            src = os.path.join(td, "in.wav")
+            with wave.open(src, "wb") as f:
+                f.setnchannels(1); f.setsampwidth(2); f.setframerate(sr)
+                f.writeframes((np.clip(y, -1, 1) * 32767).astype(np.int16).tobytes())
+            words = [{"w": "FIRST", "s": 0.1, "e": 0.7}, {"w": "SECOND.", "s": 1.8, "e": 2.4}]
+            out = os.path.join(td, "out.wav")
+            remapped = humanize_take(src, words, out, tempo=1.0)
+            self.assertLess(probe_duration(out), probe_duration(src) - 0.4)
+            self.assertEqual([w["w"] for w in remapped], ["FIRST", "SECOND."])
+            self.assertLess(remapped[1]["s"], 1.2)
+            final = os.path.join(td, "final.wav")
+            paced = fit_pace(out, remapped, final)
+            self.assertTrue(os.path.isfile(final))
+            self.assertLessEqual(paced[-1]["e"], probe_duration(final) + 0.05)
 
 
 if __name__ == "__main__":

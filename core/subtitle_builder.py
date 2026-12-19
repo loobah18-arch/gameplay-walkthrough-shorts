@@ -497,16 +497,22 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
     @staticmethod
     def _keyword(tokens: List[str]) -> str:
-        """Most salient word of a cue for the yellow keyword pop.
+        """Most salient word/phrase of a cue for the yellow keyword pop.
 
-        Dramatic keywords win; otherwise the longest content word.
+        Dramatic keywords/phrases win; otherwise the longest content word.
         Stopwords (the/is/you/...) only win when nothing else is available.
         """
         def _norm(t: str) -> str:
             return t.upper().strip(".,?!'\":;")
 
-        hits = [t for t in tokens if _norm(t) in DRAMATIC_KEYWORDS and _norm(t) not in SubtitleBuilder._POP_STOPWORDS]
-        pool = hits or [t for t in tokens if _norm(t) not in SubtitleBuilder._POP_STOPWORDS and len(_norm(t)) >= 3]
+        stops = SubtitleBuilder._POP_STOPWORDS
+        # Bigram phrases first ("living being" is a listed dramatic phrase).
+        for i in range(len(tokens) - 1):
+            pair = f"{_norm(tokens[i]).lower()} {_norm(tokens[i + 1]).lower()}"
+            if pair in DRAMATIC_KEYWORDS:
+                return f"{tokens[i]} {tokens[i + 1]}"
+        hits = [t for t in tokens if _norm(t).lower() in DRAMATIC_KEYWORDS and _norm(t) not in stops]
+        pool = hits or [t for t in tokens if _norm(t) not in stops and len(_norm(t)) >= 3]
         pool = pool or [t for t in tokens if len(_norm(t)) >= 3] or tokens
         return max(pool, key=len)
 

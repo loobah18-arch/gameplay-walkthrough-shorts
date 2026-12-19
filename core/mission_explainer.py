@@ -17,6 +17,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 from typing import List, Optional, Sequence, Tuple
 
 from core.gameplay_montage import probe_duration, scene_times
@@ -364,17 +365,7 @@ def kokoro_speeds(count: int) -> List[float]:
     return [KOKORO_SPEEDS[i] if i < len(KOKORO_SPEEDS) else KOKORO_DEFAULT_SPEED for i in range(count)]
 
 
-def sentence_pauses(sentences: Sequence[str]) -> List[float]:
-    """Pause after each sentence (midwest make_narration, tightened to the
-    locked voice rule: pauses almost none, short beat only at punch lines)."""
-    pauses = []
-    for sent in sentences:
-        words = sent.split()
-        if sent.rstrip().endswith("!") or len(words) <= 5:
-            pauses.append(0.20)
-        else:
-            pauses.append(0.10)
-    return pauses
+KOKORO_JOIN_PAUSE = 0.03  # micro-gap between Kokoro sentences (below humanizer detection)
 
 
 def kokoro_available() -> bool:
@@ -402,7 +393,6 @@ def kokoro_narrate(text: str, wav_path: str) -> List[dict]:
     chunks: List = []
     timed: List[Tuple[str, float, float]] = []
     t = 0.0
-    pauses = sentence_pauses(sentences)
     for i, sent in enumerate(sentences):
         parts = []
         for _gs, _ps, audio in pipe(sent, voice=KOKORO_VOICE, speed=kokoro_speeds(len(sentences))[i]):
@@ -414,8 +404,8 @@ def kokoro_narrate(text: str, wav_path: str) -> List[dict]:
         chunks.append(seg)
         t += dur
         if i < len(sentences) - 1:
-            chunks.append(np.zeros(int(sr * pauses[i]), dtype=np.float32))
-            t += pauses[i]
+            chunks.append(np.zeros(int(sr * KOKORO_JOIN_PAUSE), dtype=np.float32))
+            t += KOKORO_JOIN_PAUSE
     audio = np.concatenate(chunks) if chunks else np.zeros(int(sr * 0.2), dtype=np.float32)
     peak = float(np.max(np.abs(audio))) or 1.0
     if peak > 0.89:
@@ -532,12 +522,17 @@ def pick_matched_start(cue: List[dict], source_words: Optional[List[dict]],
     keys = {w["w"] for w in cue if len(w["w"]) >= 4 and w["w"] not in STOPWORDS}
     if not keys:
         return fallback
+    import bisect
+
+    ordered = sorted(source_words, key=lambda x: x["s"])
+    times = [x["s"] for x in ordered]
     best_pos, best_score = fallback, 0
-    for sw in source_words:
+    for sw in ordered:
         if sw["w"] not in keys or not (w0 <= sw["s"] <= w1):
             continue
-        lo, hi = sw["s"] - 3.0, sw["s"] + 3.0
-        score = sum(1 for x in source_words if lo <= x["s"] <= hi and x["w"] in keys)
+        lo = bisect.bisect_left(times, sw["s"] - 3.0)
+        hi = bisect.bisect_right(times, sw["s"] + 3.0)
+        score = sum(1 for x in ordered[lo:hi] if x["w"] in keys)
         if score > best_score:
             best_pos, best_score = sw["s"], score
     if best_score == 0:
@@ -627,6 +622,9 @@ def record_explainer_use(video: dict, output_name: str, game: str, mission: str)
         history = []
     if isinstance(history, dict):
         history = history.get("entries", [])
+    for e in history:
+        if isinstance(e, dict) and e.get("drive_file") == entry["drive_file"] and e.get("file") == entry["file"]:
+            return  # already recorded; rotation unaffected, avoid duplicate rows
     history.append(entry)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(history, f, indent=2)
@@ -688,7 +686,6 @@ def build_explainer(source: str, output: str, script: Optional[str] = None,
                     mission_window: Optional[Tuple[float, float]] = None,
                     source_words: Optional[List[dict]] = None,
                     engine: str = "auto",
-                    tempo: float = 1.0,
                     tail_seconds: float = 18.0,
                     game_bed_volume: float = 0.0,
                     workdir: Optional[str] = None) -> str:
@@ -709,7 +706,7 @@ def build_explainer(source: str, output: str, script: Optional[str] = None,
     script = (script or "").strip() or write_mission_script(game, mission, transcript)
     print(f"📝 Script ({len(script.split())} words): {script[:120]}...")
 
-    workdir = workdir or os.path.join(os.path.dirname(os.path.abspath(output)), "explainer_work")
+    workdir = workdir or tempfile.mkdtemp(prefix="explainer_")
     os.makedirs(workdir, exist_ok=True)
     resolved = resolve_engine(engine)
     ext = "wav" if resolved in ("kokoro", "piper") else "mp3"
@@ -719,7 +716,7 @@ def build_explainer(source: str, output: str, script: Optional[str] = None,
     # as needed to reach ~205 wpm. Applied to every engine incl. Kokoro
     # (its speed variation stays; dead air between words does not).
     tight_path = os.path.join(workdir, "narration_tight.wav")
-    words = humanize_take(raw_narr, words, tight_path, tempo=1.0)
+    words = humanize_take(raw_narr, words, tight_path)
     narr_path = os.path.join(workdir, "narration.wav")
     words = fit_pace(tight_path, words, narr_path)
     print(f"🎚️ Humanized take ({resolved}, tighten3 + pace fit) -> {len(words)} timed words")
@@ -902,7 +899,6 @@ def main(argv=None) -> int:
     p.add_argument("--voice", default="en-US-ChristopherNeural")
     p.add_argument("--engine", default="auto", choices=["auto", "kokoro", "elevenlabs", "piper", "edge"],
                    help="Narration engine (elevenlabs = in-this-town voice, piper/edge = fallbacks)")
-    p.add_argument("--tempo", type=float, default=1.0, help="Humanizer tempo stretch (1.0 = silences only)")
     p.add_argument("--script", default="", help="Explanation script text (else auto-written)")
     p.add_argument("--script-file", default="", help="File containing the explanation script")
     p.add_argument("--transcript-file", default="", help="Mission transcript text file for auto-script")

@@ -49,35 +49,6 @@ def scene_times(path: str, limit_seconds: Optional[float] = None) -> List[float]
         return []
 
 
-def pick_windows(duration: float, cuts: Sequence[float], chapters: int = 5,
-                 seg_seconds: float = 11.0) -> List[Tuple[float, float]]:
-    """Evenly spaced beat windows across the source, snapped to the next cut."""
-    chapters = max(1, int(chapters))
-    seg_seconds = max(2.0, float(seg_seconds))
-    duration = max(0.0, float(duration))
-    if duration <= 0:
-        return []
-    total = min(duration, chapters * seg_seconds)
-    seg = total / chapters
-    span_start = max(0.0, (duration - total) / 2)
-    windows: List[Tuple[float, float]] = []
-    for i in range(chapters):
-        ideal = span_start + i * seg
-        start = ideal
-        for c in cuts:
-            if c >= ideal:
-                if c - ideal <= seg * 0.5:
-                    start = c
-                break
-        end = min(duration, start + seg)
-        if windows and start < windows[-1][1]:
-            start = windows[-1][1]
-            end = min(duration, start + seg)
-        if end - start >= 1.0:
-            windows.append((round(start, 2), round(end, 2)))
-    return windows
-
-
 def pick_cuts(duration: float, cuts: Sequence[float], cut_seconds: float = 1.8,
               max_cuts: int = 32) -> List[Tuple[float, float]]:
     """Rapid montage cuts sampled across the whole source, snapped to scene cuts.

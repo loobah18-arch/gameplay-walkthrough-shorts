@@ -124,6 +124,8 @@ class TestSubtitleBuilder(unittest.TestCase):
         self.assertNotIn(kw, {"THE", "AND"})
         kw2 = SubtitleBuilder._keyword(["HOLD", "THE", "DOOR", "NOW"])
         self.assertIn(kw2, {"HOLD", "DOOR"})
+        # dramatic phrases match as bigrams, case-insensitively
+        self.assertEqual(SubtitleBuilder._keyword(["A", "LIVING", "BEING", "HERE"]), "LIVING BEING")
 
     def test_gta_ass_counter_optional(self):
         with tempfile.TemporaryDirectory() as td:
