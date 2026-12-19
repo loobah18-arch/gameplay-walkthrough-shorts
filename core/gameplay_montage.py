@@ -21,15 +21,22 @@ from core.video_renderer import VideoRenderer
 
 
 def probe_duration(path: str) -> float:
-    out = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-         "-of", "csv=p=0", path],
-        capture_output=True, text=True, timeout=60,
-    )
-    try:
-        return float((out.stdout or "0").strip().splitlines()[0])
-    except Exception:
-        return 0.0
+    attempts = 3 if str(path).startswith(("http://", "https://")) else 1
+    for attempt in range(attempts):
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "csv=p=0", path],
+            capture_output=True, text=True, timeout=120,
+        )
+        try:
+            return float((out.stdout or "0").strip().splitlines()[0])
+        except Exception:
+            if attempt + 1 >= attempts:
+                return 0.0
+            import time as _time
+
+            _time.sleep(5)
+    return 0.0
 
 
 def scene_times(path: str, limit_seconds: Optional[float] = None) -> List[float]:
