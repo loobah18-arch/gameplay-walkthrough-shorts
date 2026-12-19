@@ -1,6 +1,9 @@
 name: 🎙️ Mission Explainer (Kokoro voice, Drive source)
 
 on:
+  schedule:
+    # Daily 22:30 IST explainer (artifact only; daily cutscene pipeline unchanged).
+    - cron: '0 17 * * *'
   workflow_dispatch:
     inputs:
       ref_branch:
@@ -14,11 +17,11 @@ on:
       game:
         description: 'Game name (for the auto-script)'
         required: false
-        default: 'GTA 6'
+        default: 'auto'
       mission:
         description: 'Mission name (for the auto-script)'
         required: false
-        default: 'the heist'
+        default: 'the mission'
       script:
         description: 'Optional narration script override (leave blank = auto-written)'
         required: false

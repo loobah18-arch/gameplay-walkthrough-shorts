@@ -1025,6 +1025,8 @@ def cmd_mission_explainer(args):
         source_words=source_words, engine=getattr(args, "engine", "auto"),
         tail_seconds=getattr(args, "tail_seconds", 18.0),
     )
+    if drive_video and getattr(args, "game", "") in ("auto", ""):
+        args.game = re.sub(r"[_\-]+", " ", re.sub(r"\.[^.]+$", "", drive_video.get("name", "game"))).strip().title() or "Gameplay"
     if drive_video:
         from core.mission_explainer import record_explainer_use
         record_explainer_use(drive_video, os.path.basename(out), args.game, args.mission)
