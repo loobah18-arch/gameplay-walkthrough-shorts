@@ -3,6 +3,10 @@ name: 🎙️ Mission Explainer (ElevenLabs voice, Drive source)
 on:
   workflow_dispatch:
     inputs:
+      ref_branch:
+        description: 'Code branch to check out (the explainer lives on the feature branch until merged)'
+        required: false
+        default: 'feat/gameplay-montage-short'
       drive_file:
         description: 'Drive gameplay file to take the mission from (name or id, in the linked folder)'
         required: true
@@ -36,7 +40,7 @@ jobs:
       - name: 📥 Check out repository
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.ref_name }}
+          ref: ${{ inputs.ref_branch || github.ref_name }}
 
       - name: 🐍 Set up Python 3.11
         uses: actions/setup-python@v5
