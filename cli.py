@@ -1010,7 +1010,10 @@ def cmd_mission_explainer(args):
     window = None
     if getattr(args, "start", None) is not None and getattr(args, "end", None) is not None:
         window = (args.start, args.end)
-    source = args.source
+    source = getattr(args, "source", "") or ""
+    if not source and not getattr(args, "drive_file", ""):
+        print("❌ mission-explainer needs a source file or --drive-file")
+        sys.exit(2)
     if getattr(args, "drive_file", ""):
         from core.mission_explainer import fetch_drive_window
         fetched = os.path.join(os.environ.get("TMPDIR", "temp"), "drive_mission_source.mp4")
@@ -1129,7 +1132,7 @@ def main():
         "mission-explainer",
         help="Narrate one auto-detected mission with an AI voice over quiet game audio (no added music)",
     )
-    p_exp.add_argument("source", help="Long gameplay video containing the mission")
+    p_exp.add_argument("source", nargs="?", default="", help="Long gameplay video (omit when --drive-file is used)")
     p_exp.add_argument("--output", default="output/mission_explainer.mp4", help="Output MP4 path")
     p_exp.add_argument("--voice", default="en-US-ChristopherNeural", help="Edge TTS voice id (edge engine)")
     p_exp.add_argument("--engine", default="auto", choices=["auto", "kokoro", "elevenlabs", "piper", "edge"], help="Narration engine")

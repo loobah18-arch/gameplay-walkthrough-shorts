@@ -794,7 +794,7 @@ def main(argv=None) -> int:
     import argparse
 
     p = argparse.ArgumentParser(description="Build a narrated one-mission explainer Short")
-    p.add_argument("source", help="Long gameplay video containing the mission")
+    p.add_argument("source", nargs="?", default="", help="Long gameplay video (omit with --drive-file)")
     p.add_argument("--output", default="output/mission_explainer.mp4")
     p.add_argument("--voice", default="en-US-ChristopherNeural")
     p.add_argument("--engine", default="auto", choices=["auto", "kokoro", "elevenlabs", "piper", "edge"],
@@ -827,7 +827,9 @@ def main(argv=None) -> int:
     window = None
     if args.start is not None and args.end is not None:
         window = (args.start, args.end)
-    source = args.source
+    source = args.source or ""
+    if not source and not args.drive_file:
+        p.error("source is required unless --drive-file is given")
     if args.drive_file:
         fetched = os.path.join(os.environ.get("TMPDIR", "temp"), "drive_mission_source.mp4")
         source = fetch_drive_window(args.drive_file, fetched)
