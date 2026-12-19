@@ -991,6 +991,27 @@ def cmd_gameplay_montage(args):
     print(f"✅ Gameplay montage rendered: {out}")
 
 
+def cmd_mission_explainer(args):
+    """Build a narrated one-mission explainer Short (reference format)."""
+    from core.mission_explainer import build_explainer
+    script = getattr(args, "script", "") or ""
+    if getattr(args, "script_file", ""):
+        with open(args.script_file, encoding="utf-8") as f:
+            script = f.read()
+    transcript = ""
+    if getattr(args, "transcript_file", ""):
+        with open(args.transcript_file, encoding="utf-8") as f:
+            transcript = f.read()
+    window = None
+    if getattr(args, "start", None) is not None and getattr(args, "end", None) is not None:
+        window = (args.start, args.end)
+    out = build_explainer(
+        args.source, args.output, script=script or None, transcript=transcript,
+        game=args.game, mission=args.mission, voice=args.voice, mission_window=window,
+    )
+    print(f"✅ Mission explainer rendered: {out}")
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Gameplay Walkthrough Shorts Clipper (Termux + GitHub Actions)"
@@ -1090,6 +1111,23 @@ def main():
     p_montage.add_argument("--max-cuts", type=int, default=32, help="Maximum number of cuts")
     p_montage.add_argument("--captions", default="", help="Semicolon-separated phrases: per cut if enough, else per chapter")
     p_montage.set_defaults(func=cmd_gameplay_montage)
+
+    # mission-explainer (reference format: narrated one-mission explanation)
+    p_exp = subparsers.add_parser(
+        "mission-explainer",
+        help="Narrate one auto-detected mission with an AI voice over quiet game audio (no added music)",
+    )
+    p_exp.add_argument("source", help="Long gameplay video containing the mission")
+    p_exp.add_argument("--output", default="output/mission_explainer.mp4", help="Output MP4 path")
+    p_exp.add_argument("--voice", default="en-US-ChristopherNeural", help="Edge TTS voice id")
+    p_exp.add_argument("--script", default="", help="Explanation script text (else auto-written)")
+    p_exp.add_argument("--script-file", default="", help="File containing the script")
+    p_exp.add_argument("--transcript-file", default="", help="Mission transcript file for auto-script")
+    p_exp.add_argument("--game", default="Epic Game")
+    p_exp.add_argument("--mission", default="mission")
+    p_exp.add_argument("--start", type=float, default=None, help="Mission start override")
+    p_exp.add_argument("--end", type=float, default=None, help="Mission end override")
+    p_exp.set_defaults(func=cmd_mission_explainer)
 
     args = parser.parse_args()
     args.func(args)
