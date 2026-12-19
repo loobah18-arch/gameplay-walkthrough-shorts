@@ -674,7 +674,44 @@ def pick_unused_video(videos: List[dict], history_path: Optional[str] = None) ->
     return videos[0] if videos else None
 
 
-def record_explainer_use(video: dict, output_name: str, game: str, mission: str) -> None:
+def _history_entries(history_path: Optional[str] = None) -> List[dict]:
+    try:
+        with open(history_path or _history_path(), encoding="utf-8") as f:
+            history = json.load(f)
+    except Exception:
+        return []
+    entries = history if isinstance(history, list) else history.get("entries", []) if isinstance(history, dict) else []
+    return [e for e in entries if isinstance(e, dict)]
+
+
+def _video_use_count(video: dict, history_path: Optional[str] = None) -> int:
+    """How many times this Drive file has already been picked by the explainer."""
+    vid, name = str(video.get("id", "")), str(video.get("name", ""))
+    count = 0
+    for e in _history_entries(history_path):
+        if e.get("drive_file") == name or e.get("gdrive_file_id") == vid or e.get("source_video_id") == vid:
+            if e.get("status") == "explainer_artifact" or e.get("drive_file"):
+                count += 1
+    return count
+
+
+def scan_offset_for(video: dict, duration: float, scan_seconds: float = 600.0,
+                    history_path: Optional[str] = None) -> float:
+    """Start of the scan segment for this pick's cycle through the file.
+
+    Cycle 0 scans [0, 600), cycle 1 [600, 1200), ...; wraps to 0 only when
+    the remaining tail is shorter than a mission window.
+    """
+    if duration <= 0:
+        return 0.0
+    offset = _video_use_count(video, history_path) * float(scan_seconds)
+    if offset >= duration or duration - offset < 120.0:
+        return 0.0
+    return round(offset, 2)
+
+
+def record_explainer_use(video: dict, output_name: str, game: str, mission: str,
+                         window: str = "", history_path: Optional[str] = None) -> None:
     """Append this Drive source to upload_history so rotation moves on."""
     import datetime
 
@@ -687,10 +724,11 @@ def record_explainer_use(video: dict, output_name: str, game: str, mission: str)
         "source_video_id": video.get("id", ""),
         "source_name": video.get("name", ""),
         "file": output_name,
+        "window": window or str(video.get("_window", "")),
         "published": False,
         "status": "explainer_artifact",
     }
-    path = _history_path()
+    path = history_path or _history_path()
     try:
         with open(path, encoding="utf-8") as f:
             history = json.load(f)
@@ -699,7 +737,8 @@ def record_explainer_use(video: dict, output_name: str, game: str, mission: str)
     if isinstance(history, dict):
         history = history.get("entries", [])
     for e in history:
-        if isinstance(e, dict) and e.get("drive_file") == entry["drive_file"] and e.get("file") == entry["file"]:
+        if (isinstance(e, dict) and e.get("drive_file") == entry["drive_file"]
+                and e.get("file") == entry["file"] and e.get("window", "") == entry["window"]):
             return  # already recorded; rotation unaffected, avoid duplicate rows
     history.append(entry)
     with open(path, "w", encoding="utf-8") as f:
@@ -761,10 +800,14 @@ def fetch_drive_window_ex(file_ref: str, out_path: str, window_seconds: float = 
     if duration <= 0:
         _stop_serve()
         raise RuntimeError(f"could not probe Drive file {match.get('name')}")
-    scanned = min(duration, scan_seconds)
-    cuts = scene_times(url, limit_seconds=scanned)
-    w0, w1 = detect_mission_window(scanned, cuts, target=window_seconds)
+    offset = scan_offset_for(match, duration, scan_seconds)
+    segment_len = min(float(scan_seconds), duration - offset)
+    cuts_abs = scene_times(url, limit_seconds=segment_len, start_seconds=offset)
+    cuts_rel = [c - offset for c in cuts_abs]
+    rw0, rw1 = detect_mission_window(segment_len, cuts_rel, target=window_seconds)
+    w0, w1 = offset + rw0, offset + rw1
     a, b = max(0.0, w0 - 3.0), min(duration, w1 + 3.0)
+    match = {**match, "_window": f"{a:.0f}-{b:.0f}", "_cycle": int(offset // scan_seconds) if scan_seconds else 0}
     print(f"☁️ Drive mission window {a:.0f}s-{b:.0f}s of {match.get('name')} ({duration:.0f}s)")
     os.makedirs(os.path.dirname(os.path.abspath(out_path)) or ".", exist_ok=True)
     cmd = ["ffmpeg", "-v", "error", "-y"]

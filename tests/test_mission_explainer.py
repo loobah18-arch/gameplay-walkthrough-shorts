@@ -10,6 +10,8 @@ from core.mission_explainer import (
     pick_unused_video,
     plan_humanize_cuts,
     plan_tail_clips,
+    record_explainer_use,
+    scan_offset_for,
     words_from_alignment,
     words_from_sentences,
     write_mission_script,
@@ -164,6 +166,32 @@ class TestMissionExplainer(unittest.TestCase):
         self.assertLess(out[1]["s"], out[2]["s"])
         times = [w["s"] for w in out]
         self.assertEqual(times, sorted(times))
+
+    def test_rotation_cycles_through_file_segments(self):
+        import json
+        import os
+        import tempfile
+
+        video = {"id": "aaa", "name": "gta_6.mp4"}
+        with tempfile.TemporaryDirectory() as td:
+            hist = os.path.join(td, "upload_history.json")
+            with open(hist, "w", encoding="utf-8") as f:
+                json.dump([], f)
+            self.assertEqual(scan_offset_for(video, 2000.0, 600.0, hist), 0.0)
+            record_explainer_use(video, "mission_explainer.mp4", "GTA 6", "heist",
+                                 window="42-133", history_path=hist)
+            # same window again -> deduped, cycle does not advance
+            record_explainer_use(video, "mission_explainer.mp4", "GTA 6", "heist",
+                                 window="42-133", history_path=hist)
+            with open(hist, encoding="utf-8") as f:
+                self.assertEqual(len(json.load(f)), 1)
+            record_explainer_use(video, "mission_explainer.mp4", "GTA 6", "heist",
+                                 window="642-733", history_path=hist)
+            with open(hist, encoding="utf-8") as f:
+                self.assertEqual(len(json.load(f)), 2)
+            self.assertEqual(scan_offset_for(video, 2000.0, 600.0, hist), 1200.0)
+            # tail shorter than a mission window wraps back to the start
+            self.assertEqual(scan_offset_for(video, 1250.0, 600.0, hist), 0.0)
 
     def test_beat_pops_when_keyword_is_spoken(self):
         import os

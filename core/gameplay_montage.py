@@ -39,10 +39,18 @@ def probe_duration(path: str) -> float:
     return 0.0
 
 
-def scene_times(path: str, limit_seconds: Optional[float] = None) -> List[float]:
-    """Timestamps where ffmpeg detects a scene cut (empty when unavailable)."""
+def scene_times(path: str, limit_seconds: Optional[float] = None,
+                start_seconds: float = 0.0) -> List[float]:
+    """Timestamps where ffmpeg detects a scene cut (empty when unavailable).
+
+    With start_seconds, detection begins there (input seek) and returned
+    times are absolute file times.
+    """
     try:
-        cmd = ["ffmpeg", "-hide_banner", "-i", path]
+        cmd = ["ffmpeg", "-hide_banner"]
+        if start_seconds and start_seconds > 0:
+            cmd += ["-ss", str(start_seconds)]
+        cmd += ["-i", path]
         if limit_seconds:
             cmd += ["-t", str(limit_seconds)]
         cmd += ["-vf", "select='gt(scene,0.35)',showinfo", "-f", "null", "-"]
@@ -51,7 +59,7 @@ def scene_times(path: str, limit_seconds: Optional[float] = None) -> List[float]
             capture_output=True, text=True, timeout=600,
         )
         times = [float(m) for m in re.findall(r"pts_time:([0-9.]+)", res.stderr or "")]
-        return sorted(set(times))
+        return sorted(set(round(t + float(start_seconds or 0.0), 3) for t in times))
     except Exception:
         return []
 
