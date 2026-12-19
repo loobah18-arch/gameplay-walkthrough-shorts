@@ -3,9 +3,11 @@ import unittest
 from core.mission_explainer import (
     detect_mission_window,
     group_words,
+    kokoro_speeds,
     pick_matched_start,
     plan_humanize_cuts,
     plan_tail_clips,
+    sentence_pauses,
     words_from_alignment,
     words_from_sentences,
     write_mission_script,
@@ -108,6 +110,19 @@ class TestMissionExplainer(unittest.TestCase):
         self.assertAlmostEqual(removed, (1.45 - 0.02) - (0.55 + 0.02) - 0.09, places=2)
         # Short mid-sentence silence under target is untouched.
         self.assertEqual(plan_humanize_cuts([(1.82, 1.88)], words), [])
+
+    def test_kokoro_midwest_pacing(self):
+        speeds = kokoro_speeds(12)
+        self.assertEqual(speeds[3], 1.10)   # rush peak from midwest SPEEDS
+        self.assertEqual(speeds[10], 0.90)  # slower ending
+        self.assertEqual(speeds[11], 0.97)  # DEFAULT_SPEED beyond the table
+        pauses = sentence_pauses([
+            "Jason tries to stay calm in the room.",
+            "Stop!",
+            "Run.",
+            "Then a phone starts ringing on the floor.",
+        ])
+        self.assertEqual(pauses, [0.22, 0.55, 0.55, 0.22])
 
     def test_beat_pops_when_keyword_is_spoken(self):
         import os

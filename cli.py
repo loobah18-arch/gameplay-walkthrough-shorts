@@ -1132,7 +1132,7 @@ def main():
     p_exp.add_argument("source", help="Long gameplay video containing the mission")
     p_exp.add_argument("--output", default="output/mission_explainer.mp4", help="Output MP4 path")
     p_exp.add_argument("--voice", default="en-US-ChristopherNeural", help="Edge TTS voice id (edge engine)")
-    p_exp.add_argument("--engine", default="auto", choices=["auto", "elevenlabs", "piper", "edge"], help="Narration engine")
+    p_exp.add_argument("--engine", default="auto", choices=["auto", "kokoro", "elevenlabs", "piper", "edge"], help="Narration engine")
     p_exp.add_argument("--tempo", type=float, default=1.0, help="Humanizer tempo stretch")
     p_exp.add_argument("--script", default="", help="Explanation script text (else auto-written)")
     p_exp.add_argument("--script-file", default="", help="File containing the script")

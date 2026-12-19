@@ -349,12 +349,94 @@ def humanize_take(src_path: str, words: List[dict], out_wav: str, tempo: float =
     return [{"w": w["w"], "s": mapt(w["s"]), "e": mapt(w["e"])} for w in words]
 
 
-def tts_narrate(text: str, engine: str, voice: str, out_path: str) -> List[dict]:
-    """Dispatch narration: ElevenLabs (in-this-town voice) preferred, then
-    Piper, then Edge. Availability decides in auto mode."""
+KOKORO_VOICE = "am_adam"
+KOKORO_SPEEDS = [1.02, 0.98, 1.06, 1.10, 1.06, 1.00, 0.97, 1.06, 0.95, 0.93, 0.90]
+KOKORO_DEFAULT_SPEED = 0.97
+
+
+def kokoro_speeds(count: int) -> List[float]:
+    """Per-sentence speeds from in-this-town (midwest): rush faster, ending slower."""
+    return [KOKORO_SPEEDS[i] if i < len(KOKORO_SPEEDS) else KOKORO_DEFAULT_SPEED for i in range(count)]
+
+
+def sentence_pauses(sentences: Sequence[str]) -> List[float]:
+    """Pause after each sentence (midwest make_narration): punch lines breathe longer."""
+    pauses = []
+    for sent in sentences:
+        words = sent.split()
+        if sent.rstrip().endswith("!") or len(words) <= 5:
+            pauses.append(0.55)
+        else:
+            pauses.append(0.22)
+    return pauses
+
+
+def kokoro_available() -> bool:
+    try:
+        import kokoro  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def kokoro_narrate(text: str, wav_path: str) -> List[dict]:
+    """Kokoro am_adam narration, per sentence (mirrors in-this-town make_narration.py).
+
+    Returns timed words from exact per-sentence durations (char-proportional
+    inside each sentence, like prepare_words.py). No tighten pass afterwards:
+    Kokoro's pacing above IS the humanizer in that pipeline.
+    """
+    import numpy as np
+    import soundfile as sf
+    from kokoro import KPipeline
+
+    sr = 24000
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", text.strip()) if s.strip()]
+    pipe = KPipeline(lang_code="a")
+    chunks: List = []
+    timed: List[Tuple[str, float, float]] = []
+    t = 0.0
+    pauses = sentence_pauses(sentences)
+    for i, sent in enumerate(sentences):
+        parts = []
+        for _gs, _ps, audio in pipe(sent, voice=KOKORO_VOICE, speed=kokoro_speeds(len(sentences))[i]):
+            if audio is not None and len(audio):
+                parts.append(np.asarray(audio, dtype=np.float32))
+        seg = np.concatenate(parts) if parts else np.zeros(int(sr * 0.2), dtype=np.float32)
+        dur = len(seg) / sr
+        timed.append((sent, round(t, 3), round(dur, 3)))
+        chunks.append(seg)
+        t += dur
+        if i < len(sentences) - 1:
+            chunks.append(np.zeros(int(sr * pauses[i]), dtype=np.float32))
+            t += pauses[i]
+    audio = np.concatenate(chunks) if chunks else np.zeros(int(sr * 0.2), dtype=np.float32)
+    peak = float(np.max(np.abs(audio))) or 1.0
+    if peak > 0.89:
+        audio = audio * (0.89 / peak)
+    sf.write(wav_path, audio, sr, subtype="PCM_16")
+    return words_from_sentences(timed)
+
+
+def resolve_engine(engine: str) -> str:
+    if engine == "kokoro" or (engine == "auto" and kokoro_available()):
+        return "kokoro"
     if engine == "elevenlabs" or (engine == "auto" and elevenlabs_available()):
-        return elevenlabs_narrate(text, out_path)
+        return "elevenlabs"
     if engine == "piper" or (engine == "auto" and piper_available()):
+        return "piper"
+    return "edge"
+
+
+def tts_narrate(text: str, engine: str, voice: str, out_path: str) -> List[dict]:
+    """Dispatch narration: Kokoro am_adam (in-this-town midwest voice) first,
+    then ElevenLabs, Piper, Edge. Availability decides in auto mode."""
+    resolved = resolve_engine(engine)
+    if resolved == "kokoro":
+        return kokoro_narrate(text, out_path)
+    if resolved == "elevenlabs":
+        return elevenlabs_narrate(text, out_path)
+    if resolved == "piper":
         return piper_narrate(text, out_path)
     return edge_narrate(text, voice, out_path)
 
@@ -522,12 +604,22 @@ def build_explainer(source: str, output: str, script: Optional[str] = None,
 
     workdir = workdir or os.path.join(os.path.dirname(os.path.abspath(output)), "explainer_work")
     os.makedirs(workdir, exist_ok=True)
-    use_piper = engine == "piper" or (engine == "auto" and piper_available() and not elevenlabs_available())
-    raw_narr = os.path.join(workdir, "narration_raw.wav" if use_piper else "narration_raw.mp3")
+    resolved = resolve_engine(engine)
+    ext = "wav" if resolved in ("kokoro", "piper") else "mp3"
+    raw_narr = os.path.join(workdir, f"narration_raw.{ext}")
     words = tts_narrate(script, engine, voice, raw_narr)
     narr_path = os.path.join(workdir, "narration.wav")
-    words = humanize_take(raw_narr, words, narr_path, tempo=tempo)
-    print(f"🎚️ Humanized take (tighten3, tempo={tempo}) -> {len(words)} timed words")
+    if resolved == "kokoro":
+        # Kokoro pacing (speeds/pauses) is already the humanizer; tightening
+        # would shrink its deliberate pauses back to flat targets.
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-i", raw_narr, "-c:a", "pcm_s16le", narr_path],
+            check=True,
+        )
+        print(f"🎙️ Kokoro {KOKORO_VOICE} narration (midwest pacing kept as-is)")
+    else:
+        words = humanize_take(raw_narr, words, narr_path, tempo=tempo)
+        print(f"🎚️ Humanized take (tighten3, tempo={tempo}) -> {len(words)} timed words")
     cues = group_words(words)
     narr_end = words[-1]["e"] + 0.4 if words else 10.0
     print(f"🎙️ Narration: {len(words)} words, {len(cues)} beats, {narr_end:.1f}s")
@@ -705,7 +797,7 @@ def main(argv=None) -> int:
     p.add_argument("source", help="Long gameplay video containing the mission")
     p.add_argument("--output", default="output/mission_explainer.mp4")
     p.add_argument("--voice", default="en-US-ChristopherNeural")
-    p.add_argument("--engine", default="auto", choices=["auto", "elevenlabs", "piper", "edge"],
+    p.add_argument("--engine", default="auto", choices=["auto", "kokoro", "elevenlabs", "piper", "edge"],
                    help="Narration engine (elevenlabs = in-this-town voice, piper/edge = fallbacks)")
     p.add_argument("--tempo", type=float, default=1.0, help="Humanizer tempo stretch (1.0 = silences only)")
     p.add_argument("--script", default="", help="Explanation script text (else auto-written)")
