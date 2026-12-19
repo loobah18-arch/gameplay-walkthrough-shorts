@@ -424,6 +424,82 @@ def resolve_engine(engine: str) -> str:
     return "edge"
 
 
+def map_aligned_times(script_words: List[dict], heard_words: List[dict]) -> List[dict]:
+    """Give every script word the start/end of the matching heard word.
+
+    Sequence-aligns normalized tokens (heard often drops/merges a word);
+    unmatched script words are interpolated between matched neighbours.
+    """
+    import difflib
+
+    def norm(w: str) -> str:
+        return re.sub(r"[^A-Z0-9']", "", (w or "").upper())
+
+    script_keys = [norm(w["w"]) for w in script_words]
+    heard_keys = [norm(w["w"]) for w in heard_words]
+    times: List[Optional[Tuple[float, float]]] = [None] * len(script_words)
+    matcher = difflib.SequenceMatcher(a=script_keys, b=heard_keys, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            for k in range(i2 - i1):
+                hw = heard_words[j1 + k]
+                times[i1 + k] = (hw["s"], hw["e"])
+    # Fill gaps by interpolation between matched neighbours (or edges).
+    matched = [i for i, t in enumerate(times) if t is not None]
+    if not matched:
+        return script_words
+    out = []
+    for i, w in enumerate(script_words):
+        if times[i] is not None:
+            s, e = times[i]
+        else:
+            prev_i = max([m for m in matched if m < i], default=None)
+            next_i = min([m for m in matched if m > i], default=None)
+            if prev_i is not None and next_i is not None:
+                ps, pe = times[prev_i]
+                ns, ne = times[next_i]
+                frac = (i - prev_i) / (next_i - prev_i)
+                s, e = pe + (ns - pe) * frac, pe + (ns - pe) * frac + 0.25
+            elif prev_i is not None:
+                pe = times[prev_i][1]
+                s, e = pe + 0.1, pe + 0.35
+            else:
+                ns = times[next_i][0]
+                s, e = max(0.0, ns - 0.35), max(0.1, ns - 0.1)
+        out.append({"w": w["w"], "s": round(s, 3), "e": round(max(e, s + 0.05), 3)})
+    return out
+
+
+def align_words_to_audio(wav_path: str, script_words: List[dict], script_text: str) -> List[dict]:
+    """Whisper word timestamps on the final narration (master-animated transcribe.py pattern).
+
+    Falls back to the estimated times when faster-whisper is unavailable.
+    """
+    try:
+        from faster_whisper import WhisperModel
+    except Exception:
+        print("ℹ️ faster-whisper unavailable; keeping estimated word times.")
+        return script_words
+    try:
+        model = WhisperModel("small.en", device="cpu", compute_type="int8")
+        segs, _info = model.transcribe(
+            wav_path, word_timestamps=True, beam_size=5,
+            initial_prompt=script_text[:500] or None,
+        )
+        heard = [
+            {"w": w.word.strip(), "s": round(w.start, 3), "e": round(w.end, 3)}
+            for seg in segs for w in (seg.words or [])
+        ]
+        if not heard:
+            return script_words
+        aligned = map_aligned_times(script_words, heard)
+        print(f"🎯 Whisper-aligned {len(aligned)} words to narration audio.")
+        return aligned
+    except Exception as exc:
+        print(f"⚠️ Whisper alignment failed ({exc}); keeping estimated times.")
+        return script_words
+
+
 def pace_tempo(word_count: int, duration_s: float, target_wpm: float = 205.0,
                max_tempo: float = 1.18) -> float:
     """Tempo needed to reach the locked 200-230 wpm pace (1.0 when already there)."""
@@ -719,6 +795,7 @@ def build_explainer(source: str, output: str, script: Optional[str] = None,
     words = humanize_take(raw_narr, words, tight_path)
     narr_path = os.path.join(workdir, "narration.wav")
     words = fit_pace(tight_path, words, narr_path)
+    words = align_words_to_audio(narr_path, words, script)
     print(f"🎚️ Humanized take ({resolved}, tighten3 + pace fit) -> {len(words)} timed words")
     cues = group_words(words)
     narr_end = words[-1]["e"] + 0.4 if words else 10.0

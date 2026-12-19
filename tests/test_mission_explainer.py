@@ -4,6 +4,7 @@ from core.mission_explainer import (
     detect_mission_window,
     group_words,
     kokoro_speeds,
+    map_aligned_times,
     pace_tempo,
     pick_matched_start,
     pick_unused_video,
@@ -141,6 +142,28 @@ class TestMissionExplainer(unittest.TestCase):
             with open(hist, "w", encoding="utf-8") as f:
                 json.dump([{"source_video_id": "aaa"}, {"source_video_id": "bbb"}], f)
             self.assertEqual(pick_unused_video(videos, history_path=hist)["id"], "aaa")
+
+    def test_map_aligned_times_with_drop(self):
+        script = [
+            {"w": "NEVER", "s": 0.0, "e": 0.3},
+            {"w": "WALK", "s": 0.4, "e": 0.7},
+            {"w": "HOME", "s": 0.8, "e": 1.1},
+            {"w": "ALONE", "s": 1.2, "e": 1.6},
+        ]
+        heard = [
+            {"w": "never", "s": 0.05, "e": 0.35},
+            {"w": "home", "s": 0.9, "e": 1.2},
+            {"w": "alone", "s": 1.3, "e": 1.7},
+        ]
+        out = map_aligned_times(script, heard)
+        self.assertEqual([w["w"] for w in out], ["NEVER", "WALK", "HOME", "ALONE"])
+        self.assertAlmostEqual(out[0]["s"], 0.05, places=2)
+        self.assertAlmostEqual(out[2]["s"], 0.9, places=2)
+        # dropped WALK interpolated between neighbours, monotonic
+        self.assertGreater(out[1]["s"], out[0]["s"])
+        self.assertLess(out[1]["s"], out[2]["s"])
+        times = [w["s"] for w in out]
+        self.assertEqual(times, sorted(times))
 
     def test_beat_pops_when_keyword_is_spoken(self):
         import os

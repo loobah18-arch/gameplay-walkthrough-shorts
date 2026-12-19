@@ -57,7 +57,7 @@ jobs:
         run: |
           python3 -m pip install --upgrade pip
           python3 -m pip install -q 'torch==2.6.0' --index-url https://download.pytorch.org/whl/cpu
-          python3 -m pip install -q kokoro soundfile numpy edge-tts
+          python3 -m pip install -q kokoro soundfile numpy edge-tts faster-whisper
 
       - name: 🎙️ Render explainer (Kokoro am_adam voice, ElevenLabs if secrets set)
         env:
