@@ -1,0 +1,86 @@
+name: 🎙️ Mission Explainer (ElevenLabs voice, Drive source)
+
+on:
+  workflow_dispatch:
+    inputs:
+      drive_file:
+        description: 'Drive gameplay file to take the mission from (name or id, in the linked folder)'
+        required: true
+        default: 'gta_6.mp4'
+      game:
+        description: 'Game name (for the auto-script)'
+        required: false
+        default: 'GTA 6'
+      mission:
+        description: 'Mission name (for the auto-script)'
+        required: false
+        default: 'the heist'
+      script:
+        description: 'Optional narration script override (leave blank = auto-written)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mission-explainer-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  render:
+    name: 🎬 Render mission explainer
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: 📥 Check out repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+
+      - name: 🐍 Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: 🎨 Fonts + ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends fonts-montserrat fonts-dejavu-core ffmpeg
+
+      - name: 📦 Python deps (numpy for humanizer, edge-tts fallback)
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install --quiet numpy edge-tts
+
+      - name: 🎙️ Render explainer (ElevenLabs voice when secrets are set)
+        env:
+          DRIVE_FILE: ${{ inputs.drive_file }}
+          GAME_NAME: ${{ inputs.game }}
+          MISSION_NAME: ${{ inputs.mission }}
+          SCRIPT_TEXT: ${{ inputs.script }}
+          GDRIVE_FOLDER_ID: ${{ vars.GDRIVE_FOLDER_ID }}
+          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+          ELEVENLABS_VOICE_ID: ${{ secrets.ELEVENLABS_VOICE_ID }}
+        run: |
+          set -euo pipefail
+          ARGS=(--drive-file "$DRIVE_FILE" --game "$GAME_NAME" --mission "$MISSION_NAME" --engine auto --output output/mission_explainer.mp4)
+          if [ -n "$SCRIPT_TEXT" ]; then
+            ARGS+=(--script "$SCRIPT_TEXT")
+          fi
+          if [ -n "${ELEVENLABS_API_KEY:-}" ] && [ -n "${ELEVENLABS_VOICE_ID:-}" ]; then
+            echo "🎙️ ElevenLabs credentials present: rendering with the repo voice."
+          else
+            echo "::warning title=No ElevenLabs secrets::ELEVENLABS_API_KEY/ELEVENLABS_VOICE_ID not set; falling back to Edge TTS voice."
+          fi
+          python3 cli.py mission-explainer "${ARGS[@]}"
+
+      - name: 📦 Upload Generated Video Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mission-explainer
+          path: output/mission_explainer.mp4
+          retention-days: 14
+          if-no-files-found: error
