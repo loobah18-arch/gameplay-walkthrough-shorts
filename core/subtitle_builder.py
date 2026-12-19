@@ -489,12 +489,25 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
         return output_path
 
+    _POP_STOPWORDS = {
+        "THE", "A", "AN", "IS", "IT", "TO", "OF", "AND", "OR", "BUT", "IN", "ON",
+        "AT", "BY", "FOR", "WITH", "THIS", "THAT", "YOU", "YOUR", "HE", "SHE",
+        "WE", "THEY", "ARE", "WAS", "WERE", "BE", "AS",
+    }
+
     @staticmethod
     def _keyword(tokens: List[str]) -> str:
-        """Most dramatic word of a cue, for the GTA-style yellow keyword pop."""
-        clean = {t.lower().strip(".,?!'\"") for t in tokens}
-        hits = [t for t in tokens if t.lower().strip(".,?!'\"") in DRAMATIC_KEYWORDS]
-        pool = hits or [t for t in tokens if len(t) >= 3] or tokens
+        """Most salient word of a cue for the yellow keyword pop.
+
+        Dramatic keywords win; otherwise the longest content word.
+        Stopwords (the/is/you/...) only win when nothing else is available.
+        """
+        def _norm(t: str) -> str:
+            return t.upper().strip(".,?!'\":;")
+
+        hits = [t for t in tokens if _norm(t) in DRAMATIC_KEYWORDS and _norm(t) not in SubtitleBuilder._POP_STOPWORDS]
+        pool = hits or [t for t in tokens if _norm(t) not in SubtitleBuilder._POP_STOPWORDS and len(_norm(t)) >= 3]
+        pool = pool or [t for t in tokens if len(_norm(t)) >= 3] or tokens
         return max(pool, key=len)
 
     @classmethod
@@ -506,6 +519,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         max_duration: Optional[float] = None,
         hook: Optional[str] = None,
         plain_subs: bool = True,
+        show_counter: bool = True,
     ) -> str:
         """GTA-style overlay track: running yellow number, keyword pops, plain
         game subtitles and a bottom progress bar, meant for the blurred-fill layout."""
@@ -557,14 +571,15 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
         # Running yellow GTA number top-left (the reference increments it through the Short).
         # shortcut: fixed 12s chapter step, retune if the reference numbering matters.
-        num, t = 1, 0.0
-        while t < duration:
-            b = min(duration, t + 12.0)
-            events.append(
-                f"Dialogue: 2,{cls.format_ass_time(t)},{cls.format_ass_time(b)},Countdown,,0,0,0,,"
-                f"{{\\pos(70,170)\\an7}}{min(9, num)}"
-            )
-            t, num = b, num + 1
+        if show_counter:
+            num, t = 1, 0.0
+            while t < duration:
+                b = min(duration, t + 12.0)
+                events.append(
+                    f"Dialogue: 2,{cls.format_ass_time(t)},{cls.format_ass_time(b)},Countdown,,0,0,0,,"
+                    f"{{\\pos(70,170)\\an7}}{min(9, num)}"
+                )
+                t, num = b, num + 1
 
         # Plain game-style subtitles, grouped into short readable lines.
         # Tight grouping (30 chars / 2.8s) matches the reference rhythm:
@@ -597,15 +612,21 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     key=lambda i: abs(len(" ".join(toks[:i])) - len(" ".join(toks[i:]))),
                 )
                 text = " ".join(toks[:split]) + "\\N" + " ".join(toks[split:])
-            # Beat pops when the keyword word itself is spoken, not at cue start.
+            # Beat pops when the keyword word itself is spoken, not at cue start,
+            # and stays ~0.5s after the word (never flashing for one frame).
             kw = cls._keyword([x["w"] for x in cue])
-            kw_start = a
+            kw_start, kw_end = a, b
             for x in cue:
                 if x["w"] == kw:
-                    kw_start = x["s"]
+                    kw_start, kw_end = x["s"], x["e"]
                     break
+            beat_b = max(b, min(duration, kw_end + 0.5))
+            if ci + 1 < len(cues):
+                beat_b = min(beat_b, cues[ci + 1][0]["s"])
+            if beat_b <= kw_start:
+                beat_b = b
             events.append(
-                f"Dialogue: 2,{cls.format_ass_time(kw_start)},{cls.format_ass_time(b)},Beat,,0,0,0,,"
+                f"Dialogue: 2,{cls.format_ass_time(kw_start)},{cls.format_ass_time(beat_b)},Beat,,0,0,0,,"
                 f"{{\\pos(540,{beat_y})}}{cls._escape_ass_text(kw)}"
             )
             if plain_subs:

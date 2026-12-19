@@ -1011,19 +1011,23 @@ def cmd_mission_explainer(args):
     if getattr(args, "start", None) is not None and getattr(args, "end", None) is not None:
         window = (args.start, args.end)
     source = getattr(args, "source", "") or ""
-    if not source and not getattr(args, "drive_file", ""):
-        print("❌ mission-explainer needs a source file or --drive-file")
-        sys.exit(2)
-    if getattr(args, "drive_file", ""):
-        from core.mission_explainer import fetch_drive_window
+    drive_video = None
+    drive_file = getattr(args, "drive_file", "") or ""
+    if not source and not drive_file:
+        drive_file = "auto"  # fully automatic: rotate unused Drive video
+    if drive_file:
+        from core.mission_explainer import fetch_drive_window_ex
         fetched = os.path.join(os.environ.get("TMPDIR", "temp"), "drive_mission_source.mp4")
-        source = fetch_drive_window(args.drive_file, fetched)
+        source, drive_video = fetch_drive_window_ex(drive_file, fetched)
     out = build_explainer(
         source, args.output, script=script or None, transcript=transcript,
         game=args.game, mission=args.mission, voice=args.voice, mission_window=window,
         source_words=source_words, engine=getattr(args, "engine", "auto"), tempo=getattr(args, "tempo", 1.0),
         tail_seconds=getattr(args, "tail_seconds", 18.0),
     )
+    if drive_video:
+        from core.mission_explainer import record_explainer_use
+        record_explainer_use(drive_video, os.path.basename(out), args.game, args.mission)
     print(f"✅ Mission explainer rendered: {out}")
 
 

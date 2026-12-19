@@ -6,6 +6,7 @@ from core.mission_explainer import (
     kokoro_speeds,
     pace_tempo,
     pick_matched_start,
+    pick_unused_video,
     plan_humanize_cuts,
     plan_tail_clips,
     sentence_pauses,
@@ -129,6 +130,25 @@ class TestMissionExplainer(unittest.TestCase):
         self.assertEqual(pace_tempo(74, 28.4), 1.18)   # 156 wpm -> capped speedup
         self.assertEqual(pace_tempo(100, 25.0), 1.0)   # 240 wpm already fast
         self.assertAlmostEqual(pace_tempo(90, 27.0), 1.025, places=3)  # 200 wpm
+
+    def test_pick_unused_video_rotation(self):
+        import json
+        import os
+        import tempfile
+
+        videos = [
+            {"id": "aaa", "name": "gta_6.mp4"},
+            {"id": "bbb", "name": "cyberpunk_2077.mp4"},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            hist = os.path.join(td, "upload_history.json")
+            with open(hist, "w", encoding="utf-8") as f:
+                json.dump([{"gdrive_file_id": "aaa", "source_name": "gta_6.mp4"}], f)
+            picked = pick_unused_video(videos, history_path=hist)
+            self.assertEqual(picked["id"], "bbb")
+            with open(hist, "w", encoding="utf-8") as f:
+                json.dump([{"source_video_id": "aaa"}, {"source_video_id": "bbb"}], f)
+            self.assertEqual(pick_unused_video(videos, history_path=hist)["id"], "aaa")
 
     def test_beat_pops_when_keyword_is_spoken(self):
         import os

@@ -572,8 +572,68 @@ def plan_tail_clips(w0: float, w1: float, cuts: Sequence[float], count: int = 6,
     return out
 
 
-def fetch_drive_window(file_ref: str, out_path: str, window_seconds: float = 85.0,
-                       scan_seconds: float = 600.0) -> str:
+def _history_path() -> str:
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "upload_history.json")
+
+
+def pick_unused_video(videos: List[dict], history_path: Optional[str] = None) -> Optional[dict]:
+    """First Drive video not recorded in upload_history (daily rotation rule)."""
+    used = set()
+    try:
+        with open(history_path or _history_path(), encoding="utf-8") as f:
+            history = json.load(f)
+    except Exception:
+        history = []
+    entries = history if isinstance(history, list) else history.get("entries", []) if isinstance(history, dict) else []
+    for e in entries:
+        if not isinstance(e, dict):
+            continue
+        for k in ("gdrive_file_id", "source_video_id", "video_id", "source_name", "drive_file"):
+            v = e.get(k)
+            if v:
+                used.add(str(v))
+        # Explainer entries nest the Drive ref under "extra" on some paths.
+        extra = e.get("extra") if isinstance(e.get("extra"), dict) else {}
+        for k in ("gdrive_file_id", "source_video_id"):
+            if extra.get(k):
+                used.add(str(extra[k]))
+    for v in videos:
+        if str(v.get("id")) not in used and str(v.get("name")) not in used:
+            return v
+    return videos[0] if videos else None
+
+
+def record_explainer_use(video: dict, output_name: str, game: str, mission: str) -> None:
+    """Append this Drive source to upload_history so rotation moves on."""
+    import datetime
+
+    entry = {
+        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "title": f"{mission} explainer",
+        "game_name": game,
+        "drive_file": video.get("name", ""),
+        "gdrive_file_id": video.get("id", ""),
+        "source_video_id": video.get("id", ""),
+        "source_name": video.get("name", ""),
+        "file": output_name,
+        "published": False,
+        "status": "explainer_artifact",
+    }
+    path = _history_path()
+    try:
+        with open(path, encoding="utf-8") as f:
+            history = json.load(f)
+    except Exception:
+        history = []
+    if isinstance(history, dict):
+        history = history.get("entries", [])
+    history.append(entry)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(history, f, indent=2)
+
+
+def fetch_drive_window_ex(file_ref: str, out_path: str, window_seconds: float = 85.0,
+                          scan_seconds: float = 600.0) -> Tuple[str, dict]:
     """Cut one auto-detected mission window from a Drive-hosted gameplay file.
 
     Lists the linked Drive folder, matches by id or name substring, scans
@@ -586,10 +646,14 @@ def fetch_drive_window(file_ref: str, out_path: str, window_seconds: float = 85.
 
     vids = list_folder_videos()
     match = None
-    for v in vids:
-        if v.get("id") == file_ref or file_ref.lower() in (v.get("name") or "").lower():
-            match = v
-            break
+    if not file_ref or file_ref in ("auto", "rotate"):
+        match = pick_unused_video(vids)
+        print(f"🔁 Auto-rotate Drive pick: {match.get('name') if match else None}")
+    else:
+        for v in vids:
+            if v.get("id") == file_ref or file_ref.lower() in (v.get("name") or "").lower():
+                match = v
+                break
     if not match:
         raise FileNotFoundError(f"Drive file not found: {file_ref} (folder has {[v.get('name') for v in vids]})")
     url = f"https://drive.usercontent.google.com/download?id={match['id']}&export=download&confirm=t"
@@ -609,7 +673,13 @@ def fetch_drive_window(file_ref: str, out_path: str, window_seconds: float = 85.
          "-c:a", "aac", "-ar", "48000", "-ac", "2", out_path],
         check=True,
     )
-    return out_path
+    return out_path, (match or {})
+
+
+def fetch_drive_window(file_ref: str, out_path: str, window_seconds: float = 85.0,
+                       scan_seconds: float = 600.0) -> str:
+    path, _video = fetch_drive_window_ex(file_ref, out_path, window_seconds, scan_seconds)
+    return path
 
 
 def build_explainer(source: str, output: str, script: Optional[str] = None,
@@ -734,7 +804,7 @@ def build_explainer(source: str, output: str, script: Optional[str] = None,
     ass_path = os.path.join(workdir, "explainer.ass")
     SubtitleBuilder.generate_gta_ass(
         words + tail_words, ass_path, aspect_ratio_key="vertical_blurred_square",
-        max_duration=total_end, hook=None, plain_subs=False,
+        max_duration=total_end, hook=None, plain_subs=False, show_counter=False,
     )
 
     out_dir = os.path.dirname(os.path.abspath(output)) or "."
@@ -861,16 +931,19 @@ def main(argv=None) -> int:
     if args.start is not None and args.end is not None:
         window = (args.start, args.end)
     source = args.source or ""
+    drive_video = None
     if not source and not args.drive_file:
-        p.error("source is required unless --drive-file is given")
+        args.drive_file = "auto"
     if args.drive_file:
         fetched = os.path.join(os.environ.get("TMPDIR", "temp"), "drive_mission_source.mp4")
-        source = fetch_drive_window(args.drive_file, fetched)
+        source, drive_video = fetch_drive_window_ex(args.drive_file, fetched)
     out = build_explainer(
         source, args.output, script=script or None, transcript=transcript,
         game=args.game, mission=args.mission, voice=args.voice, mission_window=window,
         source_words=source_words, engine=args.engine, tail_seconds=args.tail_seconds,
     )
+    if drive_video:
+        record_explainer_use(drive_video, os.path.basename(out), args.game, args.mission)
     print(f"✅ Mission explainer rendered: {out}")
     return 0
 

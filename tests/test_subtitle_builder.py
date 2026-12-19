@@ -119,6 +119,25 @@ class TestSubtitleBuilder(unittest.TestCase):
             self.assertIn(",Bar,,0,0,0,,{\\an7\\pos(0,1850)", content)
             self.assertIn("Dialogue: 1,0:00:00.00,0:00:00.50,Bar", content)
 
+    def test_gta_keyword_skips_stopwords(self):
+        kw = SubtitleBuilder._keyword(["THE", "CAT", "AND", "THE", "HAT"])
+        self.assertNotIn(kw, {"THE", "AND"})
+        kw2 = SubtitleBuilder._keyword(["HOLD", "THE", "DOOR", "NOW"])
+        self.assertIn(kw2, {"HOLD", "DOOR"})
+
+    def test_gta_ass_counter_optional(self):
+        with tempfile.TemporaryDirectory() as td:
+            out_path = os.path.join(td, "nocounter.ass")
+            words = [{"w": "VAULT", "s": 1.0, "e": 1.4}]
+            SubtitleBuilder.generate_gta_ass(
+                words, out_path, aspect_ratio_key="vertical_blurred_square",
+                max_duration=5.0, hook=None, plain_subs=False, show_counter=False,
+            )
+            with open(out_path, encoding="utf-8") as f:
+                content = f.read()
+            self.assertNotIn("{\\pos(70,170)", content)
+            self.assertIn(",Beat,,0,0,0,,", content)
+
 
 if __name__ == "__main__":
     unittest.main()
