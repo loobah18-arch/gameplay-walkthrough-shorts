@@ -20,6 +20,12 @@ ANIDOC_COLORS = ["#FF3B5C", "#3DFF7A", "#B266FF", "#33D6FF", "#FFC533"]
 ANIDOC_FONT = "Montserrat ExtraBold"
 ANIDOC_DIM = "&H00A0A0A0&"
 
+# GTA countdown style (reference: GTA 6 heist Short): yellow GTA number, black
+# beat chips, plain game subtitles, pink progress bar on a blurred-fill frame.
+GTA_YELLOW = "#FFC533"
+GTA_ACCENT = "#FF3B5C"
+GTA_DARK = "#202020"
+
 
 def ass_col(hexc: str, a: str = "00") -> str:
     """Converts #RRGGBB hex string to ASS &HAABBGGRR& color format."""
@@ -318,6 +324,7 @@ class SubtitleBuilder:
         aspect_ratio_key: str = "vertical_letterbox",
         max_duration: Optional[float] = None,
         top_question: Optional[str] = None,
+        progress_bar: bool = False,
     ) -> str:
         """
         Generates production-grade AniDoc ASS subtitles:
@@ -348,6 +355,12 @@ class SubtitleBuilder:
             cap_font_size = 88
             header_margin_v = 180
             header_font_size = 48
+        elif aspect_ratio_key == "vertical_blurred_square":
+            # Square band y420-1500; captions sit in the blurred space below it.
+            y_pos = 1620
+            cap_font_size = 88
+            header_margin_v = 280
+            header_font_size = 52
         elif "square" in aspect_ratio_key:
             y_pos = int(h_res * 0.72)
             cap_font_size = 98
@@ -371,6 +384,7 @@ ScaledBorderAndShadow: yes
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Cap,{ANIDOC_FONT},{cap_font_size},&H00FFFFFF,&H00FFFFFF,&H00FFFFFF,&H96000000,1,0,0,0,100,100,3,0,1,0,3,5,60,60,0,1
 Style: HeaderQuestion,{ANIDOC_FONT},{header_font_size},&H00FFFFFF,&H000000FF,&H00000000,&H00000000,1,0,0,0,100,100,0.8,0,1,0,0,8,60,60,{header_margin_v},1
+Style: Bar,Montserrat,10,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -381,6 +395,24 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             styled_q = cls.format_header_question(top_question)
             end_q_str = cls.format_ass_time(clip_end_sec)
             events.append(f"Dialogue: 1,0:00:00.00,{end_q_str},HeaderQuestion,,0,0,0,,{styled_q}")
+
+        if progress_bar:
+            # Bottom progress bar (reference Short element), opt-in for explainer mode.
+            bar_y, bar_h = h_res - 70, 10
+            accent_c, dark_c = ass_col(GTA_ACCENT), ass_col(GTA_DARK)
+            events.append(
+                f"Dialogue: 0,0:00:00.00,{cls.format_ass_time(clip_end_sec)},Bar,,0,0,0,,"
+                f"{{\\an7\\pos(0,{bar_y})\\p1\\c{dark_c}}}m 0 0 l {w_res} 0 {w_res} {bar_h} 0 {bar_h}{{\\p0}}"
+            )
+            _t = 0.0
+            while _t < clip_end_sec:
+                _b = min(clip_end_sec, _t + 0.5)
+                _w = int(round(w_res * _b / clip_end_sec)) if clip_end_sec > 0 else 0
+                events.append(
+                    f"Dialogue: 1,{cls.format_ass_time(_t)},{cls.format_ass_time(_b)},Bar,,0,0,0,,"
+                    f"{{\\an7\\pos(0,{bar_y})\\p1\\c{accent_c}}}m 0 0 l {_w} 0 {_w} {bar_h} 0 {bar_h}{{\\p0}}"
+                )
+                _t = _b
 
         # Filter words within duration
         valid_words = [
@@ -481,6 +513,180 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         with open(output_path, "w", encoding="utf-8") as f:
             f.write(full_content)
 
+        return output_path
+
+    _POP_STOPWORDS = {
+        "THE", "A", "AN", "IS", "IT", "TO", "OF", "AND", "OR", "BUT", "IN", "ON",
+        "AT", "BY", "FOR", "WITH", "THIS", "THAT", "YOU", "YOUR", "HE", "SHE",
+        "WE", "THEY", "ARE", "WAS", "WERE", "BE", "AS",
+    }
+
+    @staticmethod
+    def _keyword(tokens: List[str]) -> str:
+        """Most salient word/phrase of a cue for the yellow keyword pop.
+
+        Dramatic keywords/phrases win; otherwise the longest content word.
+        Stopwords (the/is/you/...) only win when nothing else is available.
+        """
+        def _norm(t: str) -> str:
+            return t.upper().strip(".,?!'\":;")
+
+        stops = SubtitleBuilder._POP_STOPWORDS
+        # Bigram phrases first ("living being" is a listed dramatic phrase).
+        for i in range(len(tokens) - 1):
+            pair = f"{_norm(tokens[i]).lower()} {_norm(tokens[i + 1]).lower()}"
+            if pair in DRAMATIC_KEYWORDS:
+                return f"{tokens[i]} {tokens[i + 1]}"
+        hits = [t for t in tokens if _norm(t).lower() in DRAMATIC_KEYWORDS and _norm(t) not in stops]
+        pool = hits or [t for t in tokens if _norm(t) not in stops and len(_norm(t)) >= 3]
+        pool = pool or [t for t in tokens if len(_norm(t)) >= 3] or tokens
+        return max(pool, key=len)
+
+    @classmethod
+    def generate_gta_ass(
+        cls,
+        words: List[Dict[str, Any]],
+        output_path: str,
+        aspect_ratio_key: str = "vertical_blurred",
+        max_duration: Optional[float] = None,
+        hook: Optional[str] = None,
+        plain_subs: bool = True,
+        show_counter: bool = True,
+    ) -> str:
+        """GTA-style overlay track: running yellow number, keyword pops, plain
+        game subtitles and a bottom progress bar, meant for the blurred-fill layout."""
+        preset = ASPECT_RATIOS.get(aspect_ratio_key, ASPECT_RATIOS["vertical_blurred"])
+        w_res, h_res = preset["play_res_x"], preset["play_res_y"]
+
+        valid_words = [
+            w for w in words
+            if w.get("w") and (max_duration is None or w["s"] < max_duration)
+        ]
+        duration = float(max_duration) if max_duration is not None else (
+            valid_words[-1]["e"] + 0.5 if valid_words else 10.0
+        )
+        duration = max(1.0, duration)
+
+        # Square band sits lower (y420-1500) than the 16:9 band (y656-1264).
+        if aspect_ratio_key == "vertical_blurred_square":
+            beat_y, sub_y = 1330, 1460
+        else:
+            beat_y, sub_y = 1040, 1215
+
+        yellow, accent, dark = ass_col(GTA_YELLOW), ass_col(GTA_ACCENT), ass_col(GTA_DARK)
+        header = f"""[Script Info]
+Title: GTA Countdown Short Overlays
+ScriptType: v4.00+
+PlayResX: {w_res}
+PlayResY: {h_res}
+WrapStyle: 0
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Hook,{ANIDOC_FONT},50,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,1,0,0,0,100,100,1,0,1,4,2,8,40,40,50,1
+Style: Countdown,{ANIDOC_FONT},200,{yellow},{yellow},&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,8,6,7,0,0,0,1
+Style: Beat,{ANIDOC_FONT},58,{yellow},{yellow},&H00000000,&H00000000,1,0,0,0,100,100,1,0,3,14,0,2,30,30,0,1
+Style: GameSub,{ANIDOC_FONT},46,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,1,0,0,0,100,100,0.5,0,1,3,2,2,60,60,0,1
+Style: Bar,Montserrat,10,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+        events = []
+        end_str = cls.format_ass_time(duration)
+
+        if hook and hook.strip():
+            events.append(
+                f"Dialogue: 2,0:00:00.00,{end_str},Hook,,0,0,0,,{cls._escape_ass_text(hook.strip().upper())}"
+            )
+
+        # Running yellow GTA number top-left (the reference increments it through the Short).
+        # shortcut: fixed 12s chapter step, retune if the reference numbering matters.
+        if show_counter:
+            num, t = 1, 0.0
+            while t < duration:
+                b = min(duration, t + 12.0)
+                events.append(
+                    f"Dialogue: 2,{cls.format_ass_time(t)},{cls.format_ass_time(b)},Countdown,,0,0,0,,"
+                    f"{{\\pos(70,170)\\an7}}{min(9, num)}"
+                )
+                t, num = b, num + 1
+
+        # Plain game-style subtitles, grouped into short readable lines.
+        # Tight grouping (30 chars / 2.8s) matches the reference rhythm:
+        # a fresh keyword pop every ~1.5-2s instead of one held for 3-4s.
+        cues: List[List[Dict[str, Any]]] = []
+        cur: List[Dict[str, Any]] = []
+        for w in valid_words:
+            if cur and (
+                sum(len(x["w"]) for x in cur) + len(cur) + len(w["w"]) > 30
+                or w["s"] - cur[-1]["e"] > 0.6
+                or w["e"] - cur[0]["s"] > 2.8
+            ):
+                cues.append(cur)
+                cur = []
+            cur.append(w)
+        if cur:
+            cues.append(cur)
+
+        for ci, cue in enumerate(cues):
+            a, b = cue[0]["s"], min(duration, cue[-1]["e"] + 0.25)
+            if ci + 1 < len(cues):
+                b = min(b, cues[ci + 1][0]["s"])
+            if b <= a:
+                continue
+            toks = [cls._escape_ass_text(x["w"]) for x in cue]
+            text = " ".join(toks)
+            if len(text) > 24 and len(toks) > 1:
+                split = min(
+                    range(1, len(toks)),
+                    key=lambda i: abs(len(" ".join(toks[:i])) - len(" ".join(toks[i:]))),
+                )
+                text = " ".join(toks[:split]) + "\\N" + " ".join(toks[split:])
+            # Beat pops when the keyword word itself is spoken, not at cue start,
+            # and stays ~0.5s after the word (never flashing for one frame).
+            kw = cls._keyword([x["w"] for x in cue])
+            kw_start, kw_end = a, b
+            for x in cue:
+                if x["w"] == kw:
+                    kw_start, kw_end = x["s"], x["e"]
+                    break
+            beat_b = max(b, min(duration, kw_end + 0.5))
+            if ci + 1 < len(cues):
+                beat_b = min(beat_b, cues[ci + 1][0]["s"])
+            if beat_b <= kw_start:
+                beat_b = b
+            events.append(
+                f"Dialogue: 2,{cls.format_ass_time(kw_start)},{cls.format_ass_time(beat_b)},Beat,,0,0,0,,"
+                f"{{\\pos(540,{beat_y})}}{cls._escape_ass_text(kw)}"
+            )
+            if plain_subs:
+                events.append(
+                    f"Dialogue: 2,{cls.format_ass_time(a)},{cls.format_ass_time(b)},GameSub,,0,0,0,,"
+                    f"{{\\pos(540,{sub_y})}}{text}"
+                )
+
+        # Bottom progress bar: dim full-width base + bright growing fill.
+        bar_y, bar_h = h_res - 70, 10
+        events.append(
+            f"Dialogue: 0,0:00:00.00,{end_str},Bar,,0,0,0,,"
+            f"{{\\an7\\pos(0,{bar_y})\\p1\\c{dark}}}m 0 0 l {w_res} 0 {w_res} {bar_h} 0 {bar_h}{{\\p0}}"
+        )
+        t = 0.0
+        while t < duration:
+            b = min(duration, t + 0.5)
+            width = int(round(w_res * b / duration))
+            events.append(
+                f"Dialogue: 1,{cls.format_ass_time(t)},{cls.format_ass_time(b)},Bar,,0,0,0,,"
+                f"{{\\an7\\pos(0,{bar_y})\\p1\\c{accent}}}m 0 0 l {width} 0 {width} {bar_h} 0 {bar_h}{{\\p0}}"
+            )
+            t = b
+
+        full_content = header + "\n".join(events) + "\n"
+        os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+        with open(output_path, "w", encoding="utf-8") as f:
+            f.write(full_content)
         return output_path
 
     @classmethod

@@ -333,6 +333,11 @@ def cmd_render_cloud_job(args):
     gdrive_id = getattr(args, "gdrive_file_id", None) or (os.environ.get("GDRIVE_FILE_ID") or "").strip() or None
     vid_key = gdrive_id or _extract_video_key(video_url)
     clip_duration = end_time - start_time
+    short_style = getattr(args, "style", "anidoc")
+    aspect_ratio = args.aspect_ratio
+    if short_style == "gta" and aspect_ratio != "vertical_blurred":
+        print(f"🎮 GTA countdown style uses the blurred-fill vertical layout (was {aspect_ratio}).")
+        aspect_ratio = "vertical_blurred"
 
     os.makedirs(TEMP_DIR, exist_ok=True)
     os.makedirs(OUTPUT_DIR, exist_ok=True)
@@ -341,7 +346,7 @@ def cmd_render_cloud_job(args):
     temp_raw = f"{temp_stem}.mp4"
     ass_path: Optional[str] = os.path.join(TEMP_DIR, f"subs_{vid_key}_{int(start_time)}_{int(end_time)}.ass")
 
-    raw_output_name = os.path.basename(args.output) if args.output else f"short_{vid_key}_{int(start_time)}_{args.aspect_ratio}.mp4"
+    raw_output_name = os.path.basename(args.output) if args.output else f"short_{vid_key}_{int(start_time)}_{aspect_ratio}.mp4"
     if not raw_output_name.lower().endswith(".mp4"):
         raw_output_name += ".mp4"
     output_filename = re.sub(r"[^A-Za-z0-9._-]", "_", raw_output_name)
@@ -530,22 +535,35 @@ def cmd_render_cloud_job(args):
     scene_name = _resolve_scene_title(getattr(args, "scene_title", None), getattr(args, "title", None), raw_output_name)
     if not top_question:
         from core.hook_writer import write_hook
-        top_question = write_hook(game_name, scene_name, transcript, clip_class)
+        top_question = write_hook(
+            game_name, scene_name, transcript, clip_class,
+            style="statement" if short_style == "gta" else "question",
+        )
     if not top_question:
         qm = QuestionManager()
         game_slug = re.sub(r"[^a-zA-Z0-9]+", "_", game_name.lower())
         top_question = qm.generate_question(game_key=game_slug, game_name=game_name, cutscene_title=scene_name)
-    print(f"💡 Top Engaging Question: \"{top_question}\"")
+    print(f"💡 Top Hook: \"{top_question}\"")
 
     if words_to_burn or top_question:
-        SubtitleBuilder.generate_anidoc_ass(
-            words=words_to_burn,
-            output_path=ass_path,
-            aspect_ratio_key=args.aspect_ratio,
-            max_duration=clip_duration,
-            top_question=top_question,
-        )
-        print(f"✅ Generated AniDoc-style ASS with top engaging question at {ass_path}")
+        if short_style == "gta":
+            SubtitleBuilder.generate_gta_ass(
+                words=words_to_burn,
+                output_path=ass_path,
+                aspect_ratio_key=aspect_ratio,
+                max_duration=clip_duration,
+                hook=top_question,
+            )
+            print(f"✅ Generated GTA-style ASS (number, keyword pops, plain subs, progress bar) at {ass_path}")
+        else:
+            SubtitleBuilder.generate_anidoc_ass(
+                words=words_to_burn,
+                output_path=ass_path,
+                aspect_ratio_key=aspect_ratio,
+                max_duration=clip_duration,
+                top_question=top_question,
+            )
+            print(f"✅ Generated AniDoc-style ASS with top engaging question at {ass_path}")
     else:
         ass_path = None
 
@@ -556,12 +574,12 @@ def cmd_render_cloud_job(args):
         print(f"🎯 Top audio beat detected: {top_ev['type']} at {top_ev['timestamp']}s (peak={top_ev.get('pre_peak_db')}dB)")
 
     # 4. Render final output with FFmpeg
-    print(f"🎥 Rendering final Short (Aspect Ratio: {args.aspect_ratio})...")
+    print(f"🎥 Rendering final Short (Aspect Ratio: {aspect_ratio})...")
     renderer = VideoRenderer(output_dir=OUTPUT_DIR, temp_dir=TEMP_DIR)
     final_path = renderer.render_short(
         raw_video_path=actual_raw,
         output_filename=output_filename,
-        aspect_ratio=args.aspect_ratio,
+        aspect_ratio=aspect_ratio,
         ass_subtitle_path=ass_path,
     )
     print(f"🎉 Short successfully rendered: {final_path}")
@@ -916,12 +934,13 @@ def cmd_daily_job(args):
             start=start_sec,
             end=end_sec,
             aspect_ratio="vertical_letterbox",
+            style=getattr(args, "style", "anidoc"),
             enable_subtitles=True,
             cookies=None,
             proxy=None,
             po_token=None,
             visitor_data=None,
-            output=f"{re.sub(r'[^A-Za-z0-9]+', '_', scene_title)[:40]}_letterbox.mp4",
+            output=f"{re.sub(r'[^A-Za-z0-9]+', '_', scene_title)[:40]}_{'gta' if getattr(args, 'style', 'anidoc') == 'gta' else 'letterbox'}.mp4",
             top_question=None,
             game=game_name,
             scene_title=scene_title,
@@ -958,6 +977,58 @@ def cmd_daily_job(args):
     if not rendered_successfully:
         print("❌ Could not render any Drive source. Aborting.")
         sys.exit(1)
+
+
+def cmd_gameplay_montage(args):
+    """Build a GTA-reference-style gameplay montage Short from one long video."""
+    from core.gameplay_montage import build_montage
+    captions = [c.strip() for c in (getattr(args, "captions", "") or "").split(";") if c.strip()] or None
+    out = build_montage(
+        args.source, args.output,
+        chapters=args.chapters, cut_seconds=args.cut_seconds,
+        max_cuts=args.max_cuts, captions=captions,
+    )
+    print(f"✅ Gameplay montage rendered: {out}")
+
+
+def cmd_mission_explainer(args):
+    """Build a narrated one-mission explainer Short (reference format)."""
+    from core.mission_explainer import build_explainer
+    script = getattr(args, "script", "") or ""
+    if getattr(args, "script_file", ""):
+        with open(args.script_file, encoding="utf-8") as f:
+            script = f.read()
+    transcript = ""
+    if getattr(args, "transcript_file", ""):
+        with open(args.transcript_file, encoding="utf-8") as f:
+            transcript = f.read()
+    source_words = None
+    if getattr(args, "source_words_json", ""):
+        import json as _json
+        with open(args.source_words_json, encoding="utf-8") as f:
+            source_words = _json.load(f)
+    window = None
+    if getattr(args, "start", None) is not None and getattr(args, "end", None) is not None:
+        window = (args.start, args.end)
+    source = getattr(args, "source", "") or ""
+    drive_video = None
+    drive_file = getattr(args, "drive_file", "") or ""
+    if not source and not drive_file:
+        drive_file = "auto"  # fully automatic: rotate unused Drive video
+    if drive_file:
+        from core.mission_explainer import fetch_drive_window_ex
+        fetched = os.path.join(os.environ.get("TMPDIR", "temp"), "drive_mission_source.mp4")
+        source, drive_video = fetch_drive_window_ex(drive_file, fetched)
+    out = build_explainer(
+        source, args.output, script=script or None, transcript=transcript,
+        game=args.game, mission=args.mission, voice=args.voice, mission_window=window,
+        source_words=source_words, engine=getattr(args, "engine", "auto"),
+        tail_seconds=getattr(args, "tail_seconds", 18.0),
+    )
+    if drive_video:
+        from core.mission_explainer import record_explainer_use
+        record_explainer_use(drive_video, os.path.basename(out), args.game, args.mission)
+    print(f"✅ Mission explainer rendered: {out}")
 
 
 def main():
@@ -1014,6 +1085,10 @@ def main():
     p_cloud.add_argument("--start", required=True, type=parse_timestamp_arg, help="Start time in seconds or HH:MM:SS")
     p_cloud.add_argument("--end", required=True, type=parse_timestamp_arg, help="End time in seconds or HH:MM:SS")
     p_cloud.add_argument("--aspect-ratio", default=DEFAULT_ASPECT_RATIO, choices=list(ASPECT_RATIOS.keys()))
+    p_cloud.add_argument(
+        "--style", choices=["anidoc", "gta"], default="anidoc",
+        help="On-screen style: anidoc (question hook + karaoke captions) or gta (running yellow number, keyword pops, plain subtitles, progress bar on a blurred-fill frame)",
+    )
     p_cloud.add_argument("--enable-subtitles", action="store_true", default=False, help="Burn styled ASS subtitles")
     p_cloud.add_argument("--no-subtitles", dest="enable_subtitles", action="store_false", help="Disable ASS subtitles")
     p_cloud.add_argument("--top-question", help="AniDoc-style top engaging question header")
@@ -1034,6 +1109,7 @@ def main():
     p_daily.add_argument("--game", help="Optional game override (default: auto-rotate catalog)")
     p_daily.add_argument("--gdrive-folder-id", dest="gdrive_folder_id", help="Google Drive folder id containing source walkthrough videos")
     p_daily.add_argument("--force", action="store_true", help="Bypass the pre-flight spacing gate and slot wait")
+    p_daily.add_argument("--style", choices=["anidoc", "gta"], default="anidoc", help="On-screen style for the rendered Short")
     p_daily.add_argument("--upload", action="store_true", default=True, help="Upload rendered Short to YouTube (default: True)")
     p_daily.add_argument("--no-upload", dest="upload", action="store_false", help="Skip YouTube upload")
     p_daily.add_argument("--cookies", help="Path to cookies.txt")
@@ -1041,6 +1117,40 @@ def main():
     p_daily.add_argument("--po-token", help="YouTube PO Token")
     p_daily.add_argument("--visitor-data", help="YouTube Visitor Data")
     p_daily.set_defaults(func=cmd_daily_job)
+
+    # gameplay-montage (GTA reference style: gameplay beats, numbered chapters)
+    p_montage = subparsers.add_parser(
+        "gameplay-montage",
+        help="Stitch gameplay beats across a long video into a numbered-chapter vertical montage Short",
+    )
+    p_montage.add_argument("source", help="Long gameplay/walkthrough video file")
+    p_montage.add_argument("--output", default="output/gameplay_montage.mp4", help="Output MP4 path")
+    p_montage.add_argument("--chapters", type=int, default=5, help="Number of numbered chapters (caption grouping)")
+    p_montage.add_argument("--cut-seconds", type=float, default=1.8, help="Seconds per fast cut")
+    p_montage.add_argument("--max-cuts", type=int, default=32, help="Maximum number of cuts")
+    p_montage.add_argument("--captions", default="", help="Semicolon-separated phrases: per cut if enough, else per chapter")
+    p_montage.set_defaults(func=cmd_gameplay_montage)
+
+    # mission-explainer (reference format: narrated one-mission explanation)
+    p_exp = subparsers.add_parser(
+        "mission-explainer",
+        help="Narrate one auto-detected mission with an AI voice over quiet game audio (no added music)",
+    )
+    p_exp.add_argument("source", nargs="?", default="", help="Long gameplay video (omit when --drive-file is used)")
+    p_exp.add_argument("--output", default="output/mission_explainer.mp4", help="Output MP4 path")
+    p_exp.add_argument("--voice", default="en-US-ChristopherNeural", help="Edge TTS voice id (edge engine)")
+    p_exp.add_argument("--engine", default="auto", choices=["auto", "kokoro", "elevenlabs", "piper", "edge"], help="Narration engine")
+    p_exp.add_argument("--script", default="", help="Explanation script text (else auto-written)")
+    p_exp.add_argument("--script-file", default="", help="File containing the script")
+    p_exp.add_argument("--transcript-file", default="", help="Mission transcript file for auto-script")
+    p_exp.add_argument("--source-words-json", default="", help="Timed source dialogue JSON for scene matching")
+    p_exp.add_argument("--game", default="Epic Game")
+    p_exp.add_argument("--mission", default="mission")
+    p_exp.add_argument("--start", type=float, default=None, help="Mission start override")
+    p_exp.add_argument("--end", type=float, default=None, help="Mission end override")
+    p_exp.add_argument("--drive-file", default="", help="Mission source file in the linked Drive folder (name/id)")
+    p_exp.add_argument("--tail-seconds", type=float, default=18.0, help="Seconds of original-audio clips after narration")
+    p_exp.set_defaults(func=cmd_mission_explainer)
 
     args = parser.parse_args()
     args.func(args)

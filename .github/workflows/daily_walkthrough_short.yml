@@ -43,6 +43,14 @@ on:
         required: false
         default: true
         type: boolean
+      short_style:
+        description: 'On-screen style: anidoc (question hook + karaoke captions) or gta (running yellow number, keyword pops, plain subs, progress bar)'
+        required: false
+        default: 'anidoc'
+        type: choice
+        options:
+          - 'anidoc'
+          - 'gta'
 
 permissions:
   contents: write
@@ -182,6 +190,7 @@ jobs:
       - name: 🎬 Autonomous Cutscene Crawl, Question Hook & Letterbox Render
         env:
           INPUT_GAME: ${{ inputs.game }}
+          SHORT_STYLE: ${{ inputs.short_style || 'anidoc' }}
           # A slot run is never forced.
           FORCE_RUN: ${{ inputs.force_run == true && inputs.slot_run != true }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
@@ -234,6 +243,7 @@ jobs:
             python3 cli.py daily-job \
               "${GAME_ARG[@]}" \
               "${FORCE_ARG[@]}" \
+              --style "${SHORT_STYLE:-anidoc}" \
               "${UPLOAD_ARG[@]}"
             rc=$?
             set -e

@@ -29,6 +29,19 @@ Rules:
 
 Reply with JSON only: {"hook": "..."}"""
 
+STATEMENT_PROMPT = """You write the on-screen hook for a YouTube Short that shows one video game moment.
+The hook sits at the top for the whole Short. Its only job: make a scrolling viewer stop and watch to the end.
+
+Rules:
+- 4 to 9 words, ALL CAPS, max 48 characters.
+- A bold statement or warning about THIS scene, like "NEVER SAVE NICOLE DURING THE HEIST" or "THIS CHOICE COSTS YOU EVERYTHING".
+- Use what is said in the transcript (names, the threat, the choice).
+- Create tension; do not spoil how the scene ends. No question mark.
+- No emojis, no hashtags, no quotes, no game title, no made-up statistics, no clickbait lies.
+- Not generic: avoid "WATCH THIS", "INSANE MOMENT", "CRAZY GAMEPLAY".
+
+Reply with JSON only: {"hook": "..."}"""
+
 STOP = {"THE", "A", "AN", "IN", "OF", "TO", "AND"}
 
 THEMES = [
@@ -66,6 +79,14 @@ THEMES = [
 ]
 ACTION = ["WHO WINS THIS FIGHT?", "COULD YOU SURVIVE THIS?", "THE MOST INTENSE MINUTE OF THE GAME?"]
 GENERIC = ["WAIT FOR THE LAST LINE...", "WHAT WOULD YOU DO HERE?", "WATCH HOW THIS ENDS...", "WHO WAS RIGHT HERE?"]
+STATEMENTS = [
+    "THIS IS WHERE IT GOES WRONG",
+    "NEVER TRUST THIS GUY",
+    "ONE WRONG MOVE AND IT'S OVER",
+    "YOU WOULD NOT SURVIVE THIS",
+    "WATCH WHAT HAPPENS NEXT",
+    "THIS DECISION CHANGES EVERYTHING",
+]
 
 
 def _clean(hook: str) -> str:
@@ -114,16 +135,18 @@ def _chat(messages: list) -> Optional[str]:
     return None
 
 
-def llm_hook(game: str, scene: str, transcript: str, clip_class: str, history: set) -> Optional[str]:
+def llm_hook(game: str, scene: str, transcript: str, clip_class: str, history: set,
+             style: str = "question") -> Optional[str]:
     avoid = list(history)[-15:]
     user = (
         f"Game: {game}\nScene: {scene}\nClip type: {clip_class}\n"
         f"Transcript of the 55-second clip:\n{transcript[:1500]}\n\n"
         f"Hooks already used (don't repeat or paraphrase): {avoid}"
     )
+    system = STATEMENT_PROMPT if style == "statement" else SYSTEM_PROMPT
     for _ in range(2):
         try:
-            out = _chat([{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user}])
+            out = _chat([{"role": "system", "content": system}, {"role": "user", "content": user}])
         except Exception as exc:
             print(f"⚠️ LLM hook unavailable ({exc}); using templates.")
             return None
@@ -139,12 +162,16 @@ def llm_hook(game: str, scene: str, transcript: str, clip_class: str, history: s
     return None
 
 
-def template_hook(transcript: str, clip_class: str, history: set) -> Optional[str]:
+def template_hook(transcript: str, clip_class: str, history: set,
+                  style: str = "question") -> Optional[str]:
     low = (transcript or "").lower()
-    pools: List[List[str]] = [opts for pat, opts in THEMES if re.search(pat, low)]
-    if clip_class == "action":
-        pools.insert(0, ACTION)
-    pools.append(GENERIC)
+    if style == "statement":
+        pools: List[List[str]] = [STATEMENTS]
+    else:
+        pools = [opts for pat, opts in THEMES if re.search(pat, low)]
+        if clip_class == "action":
+            pools.insert(0, ACTION)
+        pools.append(GENERIC)
     for pool in pools:
         fresh = [h for h in pool if h not in history]
         if fresh:
@@ -153,16 +180,17 @@ def template_hook(transcript: str, clip_class: str, history: set) -> Optional[st
 
 
 def write_hook(game: str, scene: str, transcript: str, clip_class: str = "normal",
-               qm: Optional[QuestionManager] = None, record: bool = True) -> Optional[str]:
+               qm: Optional[QuestionManager] = None, record: bool = True,
+               style: str = "question") -> Optional[str]:
     qm = qm or QuestionManager()
     history = set(qm.load_history())
     hook = None
     if (transcript or "").strip():
-        hook = llm_hook(game, scene, transcript, clip_class, history)
+        hook = llm_hook(game, scene, transcript, clip_class, history, style=style)
         if hook:
             print(f"🧠 LLM hook: {hook}")
     if not hook:
-        hook = template_hook(transcript, clip_class, history)
+        hook = template_hook(transcript, clip_class, history, style=style)
         if hook:
             print(f"🪝 Template hook: {hook}")
     if hook and record:
