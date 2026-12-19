@@ -6,7 +6,7 @@ on:
       ref_branch:
         description: 'Code branch to check out (the explainer lives on the feature branch until merged)'
         required: false
-        default: 'feat/gameplay-montage-short'
+        default: ''
       drive_file:
         description: 'Drive gameplay file (name/id), or auto = rotate unused videos'
         required: false
@@ -57,7 +57,7 @@ jobs:
         run: |
           python3 -m pip install --upgrade pip
           python3 -m pip install -q 'torch==2.6.0' --index-url https://download.pytorch.org/whl/cpu
-          python3 -m pip install -q kokoro soundfile numpy edge-tts
+          python3 -m pip install -q kokoro soundfile numpy edge-tts faster-whisper
 
       - name: 🎙️ Render explainer (Kokoro am_adam voice, ElevenLabs if secrets set)
         env:
@@ -92,6 +92,8 @@ jobs:
             exit 0
           fi
           git commit -m "chore(explainer): record used Drive source [skip ci]"
+          git fetch origin "${{ inputs.ref_branch || github.ref_name }}"
+          git rebase FETCH_HEAD
           git push origin HEAD:${{ inputs.ref_branch || github.ref_name }}
 
       - name: 📦 Upload Generated Video Artifact
