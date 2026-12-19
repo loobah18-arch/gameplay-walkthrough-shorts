@@ -11,7 +11,9 @@ from core.mission_explainer import (
     plan_humanize_cuts,
     plan_tail_clips,
     record_explainer_use,
-    scan_offset_for,
+    choose_mission_window,
+    mission_blocks,
+    windowless_use_count,
     words_from_alignment,
     words_from_sentences,
     write_mission_script,
@@ -167,7 +169,41 @@ class TestMissionExplainer(unittest.TestCase):
         times = [w["s"] for w in out]
         self.assertEqual(times, sorted(times))
 
-    def test_rotation_cycles_through_file_segments(self):
+    def test_mission_blocks_split_on_black(self):
+        blocks = mission_blocks(1000.0, [(100.0, 105.0), (400.0, 410.0), (900.0, 901.0)])
+        self.assertEqual(blocks, [(0.0, 100.0), (105.0, 400.0), (410.0, 900.0), (901.0, 1000.0)])
+
+    def test_choose_mission_window_skips_used_block(self):
+        # One long mission (0-400s) then a black break, then the next mission.
+        # Even though the first mission runs far past 10 minutes, cycle 2 must
+        # land in the NEXT block, not another slice of the same mission.
+        cuts = [float(i) for i in range(0, 1000, 5)]
+        blacks = [(400.0, 408.0)]
+        first = choose_mission_window(1000.0, blacks, cuts, used_windows=[], window_seconds=85.0)
+        second = choose_mission_window(1000.0, blacks, cuts, used_windows=[first], window_seconds=85.0)
+        self.assertLess(first[1], 400.0)
+        self.assertGreaterEqual(second[0], 408.0)
+
+    def test_choose_skips_windowless_used_blocks(self):
+        import json
+        import os
+        import tempfile
+
+        cuts = [float(i) for i in range(0, 1000, 5)]
+        blacks = [(400.0, 408.0)]
+        video = {"id": "aaa", "name": "gta_6.mp4"}
+        with tempfile.TemporaryDirectory() as td:
+            hist = os.path.join(td, "upload_history.json")
+            with open(hist, "w", encoding="utf-8") as f:
+                json.dump([{"drive_file": "gta_6.mp4", "status": "explainer_artifact",
+                            "window": None, "file": "mission_explainer.mp4"}], f)
+            self.assertEqual(windowless_use_count(video, hist), 1)
+            picked = choose_mission_window(1000.0, blacks, cuts, used_windows=[],
+                                           window_seconds=85.0,
+                                           skip_blocks=windowless_use_count(video, hist))
+            self.assertGreaterEqual(picked[0], 408.0)
+
+    def test_record_dedupes_by_window(self):
         import json
         import os
         import tempfile
@@ -177,10 +213,8 @@ class TestMissionExplainer(unittest.TestCase):
             hist = os.path.join(td, "upload_history.json")
             with open(hist, "w", encoding="utf-8") as f:
                 json.dump([], f)
-            self.assertEqual(scan_offset_for(video, 2000.0, 600.0, hist), 0.0)
             record_explainer_use(video, "mission_explainer.mp4", "GTA 6", "heist",
                                  window="42-133", history_path=hist)
-            # same window again -> deduped, cycle does not advance
             record_explainer_use(video, "mission_explainer.mp4", "GTA 6", "heist",
                                  window="42-133", history_path=hist)
             with open(hist, encoding="utf-8") as f:
@@ -189,9 +223,6 @@ class TestMissionExplainer(unittest.TestCase):
                                  window="642-733", history_path=hist)
             with open(hist, encoding="utf-8") as f:
                 self.assertEqual(len(json.load(f)), 2)
-            self.assertEqual(scan_offset_for(video, 2000.0, 600.0, hist), 1200.0)
-            # tail shorter than a mission window wraps back to the start
-            self.assertEqual(scan_offset_for(video, 1250.0, 600.0, hist), 0.0)
 
     def test_beat_pops_when_keyword_is_spoken(self):
         import os

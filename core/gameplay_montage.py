@@ -39,6 +39,25 @@ def probe_duration(path: str) -> float:
     return 0.0
 
 
+def black_spans(path: str, limit_seconds: Optional[float] = None,
+                start_seconds: float = 0.0, min_black: float = 2.5) -> List[Tuple[float, float]]:
+    """Long black spans (load screens / mission breaks) via ffmpeg blackdetect."""
+    try:
+        cmd = ["ffmpeg", "-hide_banner"]
+        if start_seconds and start_seconds > 0:
+            cmd += ["-ss", str(start_seconds)]
+        cmd += ["-i", path]
+        if limit_seconds:
+            cmd += ["-t", str(limit_seconds)]
+        cmd += ["-vf", f"blackdetect=d={min_black}:pix_th=0.10:pic_th=0.98", "-f", "null", "-"]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+        pairs = re.findall(r"black_start:([\d.]+).*?black_end:([\d.]+)", res.stderr or "")
+        return sorted(set((round(float(s) + float(start_seconds or 0.0), 3),
+                             round(float(e) + float(start_seconds or 0.0), 3)) for s, e in pairs))
+    except Exception:
+        return []
+
+
 def scene_times(path: str, limit_seconds: Optional[float] = None,
                 start_seconds: float = 0.0) -> List[float]:
     """Timestamps where ffmpeg detects a scene cut (empty when unavailable).
