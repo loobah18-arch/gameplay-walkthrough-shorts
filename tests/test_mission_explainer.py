@@ -3,6 +3,7 @@ import unittest
 from core.mission_explainer import (
     detect_mission_window,
     group_words,
+    pick_matched_start,
     words_from_sentences,
     write_mission_script,
 )
@@ -38,6 +39,29 @@ class TestMissionExplainer(unittest.TestCase):
         self.assertEqual(times, sorted(times))
         self.assertEqual(words[0]["w"], "NEVER")
         self.assertLessEqual(words[-1]["e"], 4.0)
+
+    def test_group_words_short_cues_for_fast_pops(self):
+        words = [{"w": f"W{i}", "s": round(i * 0.4, 1), "e": round(i * 0.4 + 0.3, 1)} for i in range(12)]
+        cues = group_words(words)
+        self.assertGreaterEqual(len(cues), 2)
+        for cue in cues:
+            self.assertLessEqual(cue[-1]["e"] - cue[0]["s"], 3.2)
+
+    def test_pick_matched_start_uses_dialogue(self):
+        source_words = [
+            {"w": "HELD", "s": 49.0, "e": 49.4},
+            {"w": "BASEMENT", "s": 50.0, "e": 50.6},
+            {"w": "MEMORY", "s": 51.0, "e": 51.5},
+        ]
+        cue = [{"w": "BASEMENT", "s": 0.0, "e": 0.8}, {"w": "MEMORY", "s": 0.9, "e": 1.5}]
+        got = pick_matched_start(cue, source_words, cuts=[], w0=0.0, w1=74.0, fallback=10.0)
+        self.assertAlmostEqual(got, 50.0, places=1)
+
+    def test_pick_matched_start_fallback_when_no_match(self):
+        got = pick_matched_start([{"w": "ZZZZZ", "s": 0.0, "e": 0.5}],
+                                 [{"w": "HELLO", "s": 5.0, "e": 5.4}],
+                                 cuts=[], w0=0.0, w1=74.0, fallback=10.0)
+        self.assertEqual(got, 10.0)
 
     def test_fallback_script_mentions_mission(self):
         script = write_mission_script("Detroit: Become Human", "interrogation",

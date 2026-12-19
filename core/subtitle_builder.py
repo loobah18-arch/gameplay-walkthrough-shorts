@@ -567,13 +567,15 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             t, num = b, num + 1
 
         # Plain game-style subtitles, grouped into short readable lines.
+        # Tight grouping (30 chars / 2.8s) matches the reference rhythm:
+        # a fresh keyword pop every ~1.5-2s instead of one held for 3-4s.
         cues: List[List[Dict[str, Any]]] = []
         cur: List[Dict[str, Any]] = []
         for w in valid_words:
             if cur and (
-                sum(len(x["w"]) for x in cur) + len(cur) + len(w["w"]) > 40
+                sum(len(x["w"]) for x in cur) + len(cur) + len(w["w"]) > 30
                 or w["s"] - cur[-1]["e"] > 0.6
-                or w["e"] - cur[0]["s"] > 4.5
+                or w["e"] - cur[0]["s"] > 2.8
             ):
                 cues.append(cur)
                 cur = []

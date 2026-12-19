@@ -1002,12 +1002,18 @@ def cmd_mission_explainer(args):
     if getattr(args, "transcript_file", ""):
         with open(args.transcript_file, encoding="utf-8") as f:
             transcript = f.read()
+    source_words = None
+    if getattr(args, "source_words_json", ""):
+        import json as _json
+        with open(args.source_words_json, encoding="utf-8") as f:
+            source_words = _json.load(f)
     window = None
     if getattr(args, "start", None) is not None and getattr(args, "end", None) is not None:
         window = (args.start, args.end)
     out = build_explainer(
         args.source, args.output, script=script or None, transcript=transcript,
         game=args.game, mission=args.mission, voice=args.voice, mission_window=window,
+        source_words=source_words,
     )
     print(f"✅ Mission explainer rendered: {out}")
 
@@ -1123,6 +1129,7 @@ def main():
     p_exp.add_argument("--script", default="", help="Explanation script text (else auto-written)")
     p_exp.add_argument("--script-file", default="", help="File containing the script")
     p_exp.add_argument("--transcript-file", default="", help="Mission transcript file for auto-script")
+    p_exp.add_argument("--source-words-json", default="", help="Timed source dialogue JSON for scene matching")
     p_exp.add_argument("--game", default="Epic Game")
     p_exp.add_argument("--mission", default="mission")
     p_exp.add_argument("--start", type=float, default=None, help="Mission start override")

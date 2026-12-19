@@ -58,9 +58,9 @@ def group_words(words: List[dict]) -> List[List[dict]]:
     cur: List[dict] = []
     for w in words:
         if cur and (
-            sum(len(x["w"]) for x in cur) + len(cur) + len(w["w"]) > 40
+            sum(len(x["w"]) for x in cur) + len(cur) + len(w["w"]) > 30
             or w["s"] - cur[-1]["e"] > 0.6
-            or w["e"] - cur[0]["s"] > 4.5
+            or w["e"] - cur[0]["s"] > 2.8
         ):
             cues.append(cur)
             cur = []
@@ -84,7 +84,7 @@ def words_from_sentences(sentences: Sequence[Tuple[str, float, float]]) -> List[
             rel = (idx if idx >= 0 else pos) / total_chars
             nxt = min(1.0, rel + (len(tok) + 1) / total_chars)
             words.append({
-                "w": tok.strip(".,?!\"'").upper(),
+                "w": tok.strip(".,?!\"':;").upper(),
                 "s": round(start + rel * dur, 2),
                 "e": round(start + nxt * dur, 2),
             })
@@ -154,10 +154,43 @@ def write_mission_script(game: str, mission: str, transcript: str) -> str:
     )
 
 
+STOPWORDS = {"THE", "A", "AN", "IS", "IT", "TO", "OF", "AND", "OR", "BUT", "IN", "ON", "WITH"}
+
+
+def pick_matched_start(cue: List[dict], source_words: Optional[List[dict]],
+                       cuts: Sequence[float], w0: float, w1: float, fallback: float) -> float:
+    """Start of the mission segment whose dialogue says this cue's words.
+
+    Scores every source-dialogue position by how many of the cue's content
+    words are spoken near it; falls back to the proportional position.
+    """
+    if not source_words:
+        return fallback
+    keys = {w["w"] for w in cue if len(w["w"]) >= 4 and w["w"] not in STOPWORDS}
+    if not keys:
+        return fallback
+    best_pos, best_score = fallback, 0
+    for sw in source_words:
+        if sw["w"] not in keys or not (w0 <= sw["s"] <= w1):
+            continue
+        lo, hi = sw["s"] - 3.0, sw["s"] + 3.0
+        score = sum(1 for x in source_words if lo <= x["s"] <= hi and x["w"] in keys)
+        if score > best_score:
+            best_pos, best_score = sw["s"], score
+    if best_score == 0:
+        return fallback
+    # Snap forward to the next scene cut so the segment starts on a fresh shot.
+    for c in cuts:
+        if c >= best_pos:
+            return c if c - best_pos <= 2.0 else best_pos
+    return best_pos
+
+
 def build_explainer(source: str, output: str, script: Optional[str] = None,
                     transcript: str = "", game: str = "Epic Game", mission: str = "mission",
                     voice: str = "en-US-ChristopherNeural",
                     mission_window: Optional[Tuple[float, float]] = None,
+                    source_words: Optional[List[dict]] = None,
                     workdir: Optional[str] = None) -> str:
     """Render a narrated one-mission explainer Short (see module docstring)."""
     if not os.path.isfile(source):
@@ -188,12 +221,13 @@ def build_explainer(source: str, output: str, script: Optional[str] = None,
     for i, cue in enumerate(cues):
         seg_len = raw_lens[i] * scale
         ideal = w0 + (i + 0.5) * win_len / max(1, len(cues))
-        start = ideal
-        for c in cuts:
-            if c >= ideal:
-                if c - ideal <= win_len / max(1, len(cues)) * 0.6:
-                    start = c
-                break
+        start = pick_matched_start(cue, source_words, cuts, w0, w1, ideal)
+        if start == ideal:
+            for c in cuts:
+                if c >= ideal:
+                    if c - ideal <= win_len / max(1, len(cues)) * 0.6:
+                        start = c
+                    break
         end = min(w1, start + seg_len)
         if end - start < seg_len:
             start = max(w0, end - seg_len)
@@ -242,8 +276,10 @@ def build_explainer(source: str, output: str, script: Optional[str] = None,
     subprocess.run(
         ["ffmpeg", "-v", "error", "-y", "-i", mp3_path, "-i", game_wav,
          "-filter_complex",
-         f"[0:a]aresample=48000[a0];[1:a]volume=0.12,apad,atrim=0:{narr_end:.2f}[a1];"
-         f"[a0][a1]amix=inputs=2:duration=first:normalize=0,"
+         f"[0:a]aresample=48000,asplit[narr][sc];"
+         f"[1:a]volume=0.12,apad,atrim=0:{narr_end:.2f}[bed0];"
+         f"[bed0][sc]sidechaincompress=threshold=0.04:ratio=8:attack=20:release=250[bed];"
+         f"[narr][bed]amix=inputs=2:duration=first:normalize=0,"
          f"loudnorm=I=-14:TP=-1.5:LRA=11[a]",
          "-map", "[a]", "-ar", "48000", mixed],
         check=True,
@@ -269,6 +305,7 @@ def main(argv=None) -> int:
     p.add_argument("--script", default="", help="Explanation script text (else auto-written)")
     p.add_argument("--script-file", default="", help="File containing the explanation script")
     p.add_argument("--transcript-file", default="", help="Mission transcript text file for auto-script")
+    p.add_argument("--source-words-json", default="", help="Timed source dialogue JSON [{w,s,e}] for scene matching")
     p.add_argument("--game", default="Epic Game")
     p.add_argument("--mission", default="mission")
     p.add_argument("--start", type=float, default=None, help="Mission start override (auto-detect default)")
@@ -283,12 +320,17 @@ def main(argv=None) -> int:
     if args.transcript_file:
         with open(args.transcript_file, encoding="utf-8") as f:
             transcript = f.read()
+    source_words = None
+    if args.source_words_json:
+        with open(args.source_words_json, encoding="utf-8") as f:
+            source_words = json.load(f)
     window = None
     if args.start is not None and args.end is not None:
         window = (args.start, args.end)
     out = build_explainer(
         args.source, args.output, script=script or None, transcript=transcript,
         game=args.game, mission=args.mission, voice=args.voice, mission_window=window,
+        source_words=source_words,
     )
     print(f"✅ Mission explainer rendered: {out}")
     return 0
