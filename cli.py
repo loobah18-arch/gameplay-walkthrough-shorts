@@ -1010,10 +1010,16 @@ def cmd_mission_explainer(args):
     window = None
     if getattr(args, "start", None) is not None and getattr(args, "end", None) is not None:
         window = (args.start, args.end)
+    source = args.source
+    if getattr(args, "drive_file", ""):
+        from core.mission_explainer import fetch_drive_window
+        fetched = os.path.join(os.environ.get("TMPDIR", "temp"), "drive_mission_source.mp4")
+        source = fetch_drive_window(args.drive_file, fetched)
     out = build_explainer(
-        args.source, args.output, script=script or None, transcript=transcript,
+        source, args.output, script=script or None, transcript=transcript,
         game=args.game, mission=args.mission, voice=args.voice, mission_window=window,
         source_words=source_words, engine=getattr(args, "engine", "auto"),
+        tail_seconds=getattr(args, "tail_seconds", 18.0),
     )
     print(f"✅ Mission explainer rendered: {out}")
 
@@ -1135,6 +1141,8 @@ def main():
     p_exp.add_argument("--mission", default="mission")
     p_exp.add_argument("--start", type=float, default=None, help="Mission start override")
     p_exp.add_argument("--end", type=float, default=None, help="Mission end override")
+    p_exp.add_argument("--drive-file", default="", help="Mission source file in the linked Drive folder (name/id)")
+    p_exp.add_argument("--tail-seconds", type=float, default=18.0, help="Seconds of original-audio clips after narration")
     p_exp.set_defaults(func=cmd_mission_explainer)
 
     args = parser.parse_args()

@@ -4,6 +4,7 @@ from core.mission_explainer import (
     detect_mission_window,
     group_words,
     pick_matched_start,
+    plan_tail_clips,
     words_from_sentences,
     write_mission_script,
 )
@@ -62,6 +63,16 @@ class TestMissionExplainer(unittest.TestCase):
                                  [{"w": "HELLO", "s": 5.0, "e": 5.4}],
                                  cuts=[], w0=0.0, w1=74.0, fallback=10.0)
         self.assertEqual(got, 10.0)
+
+    def test_plan_tail_clips_chronological_last_region(self):
+        clips = plan_tail_clips(0.0, 100.0, cuts=[], count=6, clip_len=3.0)
+        self.assertEqual(len(clips), 6)
+        self.assertGreaterEqual(clips[0][0], 60.0)
+        starts = [a for a, _ in clips]
+        self.assertEqual(starts, sorted(starts))
+        for a, b in clips:
+            self.assertLessEqual(b, 100.0)
+            self.assertAlmostEqual(b - a, 3.0, places=1)
 
     def test_beat_pops_when_keyword_is_spoken(self):
         import os

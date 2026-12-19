@@ -258,14 +258,83 @@ def pick_matched_start(cue: List[dict], source_words: Optional[List[dict]],
     return best_pos
 
 
+def plan_tail_clips(w0: float, w1: float, cuts: Sequence[float], count: int = 6,
+                    clip_len: float = 3.0) -> List[Tuple[float, float]]:
+    """Chronological mission clips from the last 40% of the window (post-intro)."""
+    win_len = max(1.0, w1 - w0)
+    region_start = w0 + 0.6 * win_len
+    region_len = max(1.0, w1 - region_start)
+    count = max(1, int(count))
+    step = region_len / count
+    out: List[Tuple[float, float]] = []
+    for i in range(count):
+        ideal = region_start + i * step
+        start = ideal
+        for c in cuts:
+            if c >= ideal:
+                if c - ideal <= step * 0.6:
+                    start = c
+                break
+        end = min(w1, start + clip_len)
+        if end - start >= 0.8:
+            out.append((round(start, 2), round(end, 2)))
+    return out
+
+
+def fetch_drive_window(file_ref: str, out_path: str, window_seconds: float = 85.0,
+                       scan_seconds: float = 600.0) -> str:
+    """Cut one auto-detected mission window from a Drive-hosted gameplay file.
+
+    Lists the linked Drive folder, matches by id or name substring, scans
+    scene cuts over the first `scan_seconds`, picks the densest mission
+    span, and range-cuts just that window to a local file.
+    shortcut: boundary detection scans only the first scan_seconds;
+    raise it (or pass --start/--end windows) for missions deeper in the file.
+    """
+    from core.gdrive_source import list_folder_videos
+
+    vids = list_folder_videos()
+    match = None
+    for v in vids:
+        if v.get("id") == file_ref or file_ref.lower() in (v.get("name") or "").lower():
+            match = v
+            break
+    if not match:
+        raise FileNotFoundError(f"Drive file not found: {file_ref} (folder has {[v.get('name') for v in vids]})")
+    url = f"https://drive.usercontent.google.com/download?id={match['id']}&export=download&confirm=t"
+    duration = probe_duration(url)
+    if duration <= 0:
+        raise RuntimeError(f"could not probe Drive file {match.get('name')}")
+    scanned = min(duration, scan_seconds)
+    cuts = scene_times(url, limit_seconds=scanned)
+    w0, w1 = detect_mission_window(scanned, cuts, target=window_seconds)
+    a, b = max(0.0, w0 - 3.0), min(duration, w1 + 3.0)
+    print(f"☁️ Drive mission window {a:.0f}s-{b:.0f}s of {match.get('name')} ({duration:.0f}s)")
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)) or ".", exist_ok=True)
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-ss", str(round(a, 2)), "-i", url,
+         "-t", str(round(b - a, 2)),
+         "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+         "-c:a", "aac", "-ar", "48000", "-ac", "2", out_path],
+        check=True,
+    )
+    return out_path
+
+
 def build_explainer(source: str, output: str, script: Optional[str] = None,
                     transcript: str = "", game: str = "Epic Game", mission: str = "mission",
                     voice: str = "en-US-ChristopherNeural",
                     mission_window: Optional[Tuple[float, float]] = None,
                     source_words: Optional[List[dict]] = None,
                     engine: str = "auto",
+                    tail_seconds: float = 18.0,
+                    game_bed_volume: float = 0.0,
                     workdir: Optional[str] = None) -> str:
-    """Render a narrated one-mission explainer Short (see module docstring)."""
+    """Render a narrated one-mission explainer Short (see module docstring).
+
+    Structure: narration explains the mission over its opening scenes
+    (voice only, no bed/music), then the mission's own clips play with
+    original audio for `tail_seconds`."""
     if not os.path.isfile(source):
         raise FileNotFoundError(source)
     duration = probe_duration(source)
@@ -287,22 +356,23 @@ def build_explainer(source: str, output: str, script: Optional[str] = None,
     narr_end = words[-1]["e"] + 0.4 if words else 10.0
     print(f"🎙️ Narration: {len(words)} words, {len(cues)} beats, {narr_end:.1f}s")
 
-    # Visuals: mission scenes only, one segment per narration beat, in order.
+    # Visuals: narration over the mission's opening 60%, one segment per beat in order.
     seg_paths = []
     win_len = max(1.0, w1 - w0)
+    nw1 = w0 + 0.6 * win_len
     raw_lens = [max(0.8, min(4.5, cue[-1]["e"] - cue[0]["s"] + 0.4)) for cue in cues]
     scale = narr_end / sum(raw_lens) if raw_lens and sum(raw_lens) > 0 else 1.0
     for i, cue in enumerate(cues):
         seg_len = raw_lens[i] * scale
-        ideal = w0 + (i + 0.5) * win_len / max(1, len(cues))
-        start = pick_matched_start(cue, source_words, cuts, w0, w1, ideal)
+        ideal = w0 + (i + 0.5) * (nw1 - w0) / max(1, len(cues))
+        start = pick_matched_start(cue, source_words, cuts, w0, nw1, ideal)
         if start == ideal:
             for c in cuts:
                 if c >= ideal:
-                    if c - ideal <= win_len / max(1, len(cues)) * 0.6:
+                    if c - ideal <= (nw1 - w0) / max(1, len(cues)) * 0.6:
                         start = c
                     break
-        end = min(w1, start + seg_len)
+        end = min(nw1, start + seg_len)
         if end - start < seg_len:
             start = max(w0, end - seg_len)
         seg = os.path.join(workdir, f"scene_{i:02d}.mp4")
@@ -313,6 +383,40 @@ def build_explainer(source: str, output: str, script: Optional[str] = None,
             check=True,
         )
         seg_paths.append(seg)
+
+    # Tail: the mission's own later clips play with original audio after the narration.
+    tail_clips = (plan_tail_clips(w0, w1, cuts, count=max(3, int(round(tail_seconds / 3.0))),
+                                  clip_len=3.0)
+                  if tail_seconds and tail_seconds > 0 else [])
+    tail_audio_parts: List[str] = []
+    tail_words: List[dict] = []
+    tail_offset = 0.0
+    for j, (a, b) in enumerate(tail_clips):
+        seg = os.path.join(workdir, f"tail_{j:02d}.mp4")
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-ss", str(a), "-i", source,
+             "-t", str(round(b - a, 2)), "-an",
+             "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", seg],
+            check=True,
+        )
+        seg_paths.append(seg)
+        apart = os.path.join(workdir, f"tail_audio_{j:02d}.wav")
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-ss", str(a), "-i", source,
+             "-t", str(round(b - a, 2)), "-vn", "-ac", "2", "-ar", "48000", apart],
+            check=True,
+        )
+        tail_audio_parts.append(apart)
+        if source_words:
+            for sw in source_words:
+                if a <= sw["s"] < b:
+                    tail_words.append({
+                        "w": sw["w"],
+                        "s": round(narr_end + tail_offset + (sw["s"] - a), 2),
+                        "e": round(narr_end + tail_offset + (sw["e"] - a), 2),
+                    })
+        tail_offset += b - a
+    total_end = narr_end + tail_offset
 
     list_path = os.path.join(workdir, "scenes.txt")
     with open(list_path, "w", encoding="utf-8") as f:
@@ -328,8 +432,8 @@ def build_explainer(source: str, output: str, script: Optional[str] = None,
 
     ass_path = os.path.join(workdir, "explainer.ass")
     SubtitleBuilder.generate_gta_ass(
-        words, ass_path, aspect_ratio_key="vertical_blurred_square",
-        max_duration=narr_end, hook=None, plain_subs=False,
+        words + tail_words, ass_path, aspect_ratio_key="vertical_blurred_square",
+        max_duration=total_end, hook=None, plain_subs=False,
     )
 
     out_dir = os.path.dirname(os.path.abspath(output)) or "."
@@ -339,25 +443,69 @@ def build_explainer(source: str, output: str, script: Optional[str] = None,
         aspect_ratio="vertical_blurred_square", ass_subtitle_path=ass_path,
     )
 
-    # Mix: narration over quiet original mission audio. No added music.
-    game_wav = os.path.join(workdir, "game_audio.wav")
-    subprocess.run(
-        ["ffmpeg", "-v", "error", "-y", "-ss", str(w0), "-t", str(win_len), "-i", source,
-         "-vn", "-ac", "2", "-ar", "48000", game_wav],
-        check=True,
-    )
+    # Audio: narration only (no bed/music by default), then tail clips'
+    # original audio. game_bed_volume > 0 re-enables the ducked bed.
+    def _loudnorm(src_path: str, dst_path: str, extra_filter: str = "") -> None:
+        af = f"aresample=48000{extra_filter},loudnorm=I=-14:TP=-1.5:LRA=11" if not extra_filter else extra_filter
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-i", src_path, "-af", af,
+             "-ac", "2", "-ar", "48000", dst_path],
+            check=True,
+        )
+
+    narr48 = os.path.join(workdir, "narr48.wav")
+    if game_bed_volume and game_bed_volume > 0:
+        game_wav = os.path.join(workdir, "game_audio.wav")
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-ss", str(w0), "-t", str(win_len), "-i", source,
+             "-vn", "-ac", "2", "-ar", "48000", game_wav],
+            check=True,
+        )
+        bed_mix = os.path.join(workdir, "bed_mix.wav")
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-i", narr_path, "-i", game_wav,
+             "-filter_complex",
+             f"[0:a]aresample=48000,asplit[narr][sc];"
+             f"[1:a]volume={game_bed_volume},apad,atrim=0:{narr_end:.2f}[bed0];"
+             f"[bed0][sc]sidechaincompress=threshold=0.04:ratio=8:attack=20:release=250[bed];"
+             f"[narr][bed]amix=inputs=2:duration=first:normalize=0[a]",
+             "-map", "[a]", "-ar", "48000", bed_mix],
+            check=True,
+        )
+        _loudnorm(bed_mix, narr48)
+    else:
+        _loudnorm(narr_path, narr48)
+
+    audio_parts = [narr48]
+    if tail_audio_parts:
+        tail_list = os.path.join(workdir, "tail_audio.txt")
+        with open(tail_list, "w", encoding="utf-8") as f:
+            for part in tail_audio_parts:
+                f.write(f"file '{part.replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'\n")
+        tail_raw = os.path.join(workdir, "tail_raw.wav")
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", tail_list,
+             "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", tail_raw],
+            check=True,
+        )
+        tail48 = os.path.join(workdir, "tail48.wav")
+        _loudnorm(tail_raw, tail48)
+        audio_parts.append(tail48)
+
     mixed = os.path.join(workdir, "mixed.wav")
-    subprocess.run(
-        ["ffmpeg", "-v", "error", "-y", "-i", narr_path, "-i", game_wav,
-         "-filter_complex",
-         f"[0:a]aresample=48000,asplit[narr][sc];"
-         f"[1:a]volume=0.12,apad,atrim=0:{narr_end:.2f}[bed0];"
-         f"[bed0][sc]sidechaincompress=threshold=0.04:ratio=8:attack=20:release=250[bed];"
-         f"[narr][bed]amix=inputs=2:duration=first:normalize=0,"
-         f"loudnorm=I=-14:TP=-1.5:LRA=11[a]",
-         "-map", "[a]", "-ar", "48000", mixed],
-        check=True,
-    )
+    if len(audio_parts) == 1:
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", audio_parts[0],
+                        "-c:a", "pcm_s16le", mixed], check=True)
+    else:
+        mix_list = os.path.join(workdir, "audio_parts.txt")
+        with open(mix_list, "w", encoding="utf-8") as f:
+            for part in audio_parts:
+                f.write(f"file '{part.replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'\n")
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", mix_list,
+             "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", mixed],
+            check=True,
+        )
     final = os.path.join(out_dir, os.path.basename(output))
     subprocess.run(
         ["ffmpeg", "-v", "error", "-y", "-i", silent, "-i", mixed,
@@ -386,6 +534,8 @@ def main(argv=None) -> int:
     p.add_argument("--mission", default="mission")
     p.add_argument("--start", type=float, default=None, help="Mission start override (auto-detect default)")
     p.add_argument("--end", type=float, default=None, help="Mission end override")
+    p.add_argument("--drive-file", default="", help="Take the mission from this Drive file (name/id) in the linked folder")
+    p.add_argument("--tail-seconds", type=float, default=18.0, help="Seconds of original-audio mission clips after narration")
     args = p.parse_args(argv)
 
     script = args.script
@@ -403,10 +553,14 @@ def main(argv=None) -> int:
     window = None
     if args.start is not None and args.end is not None:
         window = (args.start, args.end)
+    source = args.source
+    if args.drive_file:
+        fetched = os.path.join(os.environ.get("TMPDIR", "temp"), "drive_mission_source.mp4")
+        source = fetch_drive_window(args.drive_file, fetched)
     out = build_explainer(
-        args.source, args.output, script=script or None, transcript=transcript,
+        source, args.output, script=script or None, transcript=transcript,
         game=args.game, mission=args.mission, voice=args.voice, mission_window=window,
-        source_words=source_words, engine=args.engine,
+        source_words=source_words, engine=args.engine, tail_seconds=args.tail_seconds,
     )
     print(f"✅ Mission explainer rendered: {out}")
     return 0
