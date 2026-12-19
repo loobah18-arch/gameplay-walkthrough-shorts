@@ -1,4 +1,4 @@
-name: 🎙️ Mission Explainer (ElevenLabs voice, Drive source)
+name: 🎙️ Mission Explainer (Kokoro voice, Drive source)
 
 on:
   workflow_dispatch:
@@ -8,9 +8,9 @@ on:
         required: false
         default: 'feat/gameplay-montage-short'
       drive_file:
-        description: 'Drive gameplay file to take the mission from (name or id, in the linked folder)'
-        required: true
-        default: 'gta_6.mp4'
+        description: 'Drive gameplay file (name/id), or auto = rotate unused videos'
+        required: false
+        default: 'auto'
       game:
         description: 'Game name (for the auto-script)'
         required: false
@@ -25,7 +25,7 @@ on:
         default: ''
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: mission-explainer-${{ github.ref }}
@@ -80,6 +80,19 @@ jobs:
             echo "::warning title=No ElevenLabs secrets::ELEVENLABS_API_KEY/ELEVENLABS_VOICE_ID not set; falling back to Edge TTS voice."
           fi
           python3 cli.py mission-explainer "${ARGS[@]}"
+
+      - name: 📝 Record used Drive source (rotation)
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add upload_history.json
+          if git diff --cached --quiet; then
+            echo "No history change to commit."
+            exit 0
+          fi
+          git commit -m "chore(explainer): record used Drive source [skip ci]"
+          git push origin HEAD:${{ inputs.ref_branch || github.ref_name }}
 
       - name: 📦 Upload Generated Video Artifact
         if: always()
