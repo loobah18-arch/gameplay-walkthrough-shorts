@@ -324,6 +324,7 @@ class SubtitleBuilder:
         aspect_ratio_key: str = "vertical_letterbox",
         max_duration: Optional[float] = None,
         top_question: Optional[str] = None,
+        progress_bar: bool = False,
     ) -> str:
         """
         Generates production-grade AniDoc ASS subtitles:
@@ -354,6 +355,12 @@ class SubtitleBuilder:
             cap_font_size = 88
             header_margin_v = 180
             header_font_size = 48
+        elif aspect_ratio_key == "vertical_blurred_square":
+            # Square band y420-1500; captions sit in the blurred space below it.
+            y_pos = 1620
+            cap_font_size = 88
+            header_margin_v = 280
+            header_font_size = 52
         elif "square" in aspect_ratio_key:
             y_pos = int(h_res * 0.72)
             cap_font_size = 98
@@ -377,6 +384,7 @@ ScaledBorderAndShadow: yes
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Cap,{ANIDOC_FONT},{cap_font_size},&H00FFFFFF,&H00FFFFFF,&H00FFFFFF,&H96000000,1,0,0,0,100,100,3,0,1,0,3,5,60,60,0,1
 Style: HeaderQuestion,{ANIDOC_FONT},{header_font_size},&H00FFFFFF,&H000000FF,&H00000000,&H00000000,1,0,0,0,100,100,0.8,0,1,0,0,8,60,60,{header_margin_v},1
+Style: Bar,Montserrat,10,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -387,6 +395,24 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             styled_q = cls.format_header_question(top_question)
             end_q_str = cls.format_ass_time(clip_end_sec)
             events.append(f"Dialogue: 1,0:00:00.00,{end_q_str},HeaderQuestion,,0,0,0,,{styled_q}")
+
+        if progress_bar:
+            # Bottom progress bar (reference Short element), opt-in for explainer mode.
+            bar_y, bar_h = h_res - 70, 10
+            accent_c, dark_c = ass_col(GTA_ACCENT), ass_col(GTA_DARK)
+            events.append(
+                f"Dialogue: 0,0:00:00.00,{cls.format_ass_time(clip_end_sec)},Bar,,0,0,0,,"
+                f"{{\\an7\\pos(0,{bar_y})\\p1\\c{dark_c}}}m 0 0 l {w_res} 0 {w_res} {bar_h} 0 {bar_h}{{\\p0}}"
+            )
+            _t = 0.0
+            while _t < clip_end_sec:
+                _b = min(clip_end_sec, _t + 0.5)
+                _w = int(round(w_res * _b / clip_end_sec)) if clip_end_sec > 0 else 0
+                events.append(
+                    f"Dialogue: 1,{cls.format_ass_time(_t)},{cls.format_ass_time(_b)},Bar,,0,0,0,,"
+                    f"{{\\an7\\pos(0,{bar_y})\\p1\\c{accent_c}}}m 0 0 l {_w} 0 {_w} {bar_h} 0 {bar_h}{{\\p0}}"
+                )
+                _t = _b
 
         # Filter words within duration
         valid_words = [

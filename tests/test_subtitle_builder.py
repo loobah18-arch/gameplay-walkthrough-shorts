@@ -119,6 +119,25 @@ class TestSubtitleBuilder(unittest.TestCase):
             self.assertIn(",Bar,,0,0,0,,{\\an7\\pos(0,1850)", content)
             self.assertIn("Dialogue: 1,0:00:00.00,0:00:00.50,Bar", content)
 
+    def test_anidoc_square_progress_bar_no_counter(self):
+        with tempfile.TemporaryDirectory() as td:
+            out_path = os.path.join(td, "sq.ass")
+            words = [
+                {"w": "NEVER", "s": 0.5, "e": 0.9},
+                {"w": "WALK", "s": 1.0, "e": 1.3},
+                {"w": "HOME", "s": 1.4, "e": 1.8},
+            ]
+            SubtitleBuilder.generate_anidoc_ass(
+                words, out_path, aspect_ratio_key="vertical_blurred_square",
+                max_duration=5.0, top_question=None, progress_bar=True,
+            )
+            with open(out_path, encoding="utf-8") as f:
+                content = f.read()
+            self.assertIn("\\pos(540,1620)", content)
+            self.assertIn(",Bar,,0,0,0,,", content)
+            self.assertNotIn("{\\pos(70,170)", content)
+            self.assertNotIn("Countdown", content)
+
     def test_gta_keyword_skips_stopwords(self):
         kw = SubtitleBuilder._keyword(["THE", "CAT", "AND", "THE", "HAT"])
         self.assertNotIn(kw, {"THE", "AND"})

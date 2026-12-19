@@ -4,7 +4,7 @@ Mission explainer builder (GTA reference format).
 Unlike the cutscene pipeline and the fast-cut montage, this mode explains
 ONE mission: an auto-detected mission window is narrated by a human-sounding
 Edge TTS voice, the picture shows only scenes from that mission cut to the
-narration beats, keyword pops land on the spoken words, and the mix is
+narration beats, main-style karaoke captions follow the spoken words, and the mix is
 voice over quiet original game audio. No extra background music is added.
 
 shortcut: mission boundaries are detected by scene-cut density ( densest
@@ -914,9 +914,11 @@ def build_explainer(source: str, output: str, script: Optional[str] = None,
     )
 
     ass_path = os.path.join(workdir, "explainer.ass")
-    SubtitleBuilder.generate_gta_ass(
+    # Subtitles use main's AniDoc logic/style (karaoke bursts synced to the
+    # aligned narration words) + the reference progress bar; no counter.
+    SubtitleBuilder.generate_anidoc_ass(
         words + tail_words, ass_path, aspect_ratio_key="vertical_blurred_square",
-        max_duration=total_end, hook=None, plain_subs=False, show_counter=False,
+        max_duration=total_end, top_question=None, progress_bar=True,
     )
 
     out_dir = os.path.dirname(os.path.abspath(output)) or "."
