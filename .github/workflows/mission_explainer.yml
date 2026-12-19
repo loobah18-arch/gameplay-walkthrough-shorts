@@ -48,10 +48,10 @@ jobs:
           python-version: '3.11'
           cache: 'pip'
 
-      - name: 🎨 Fonts + ffmpeg
+      - name: 🎨 Fonts + ffmpeg + rclone
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends fonts-montserrat fonts-dejavu-core ffmpeg
+          sudo apt-get install -y -qq --no-install-recommends fonts-montserrat fonts-dejavu-core ffmpeg rclone
 
       - name: 📦 Python deps (Kokoro am_adam voice, numpy humanizer, edge fallback)
         run: |
