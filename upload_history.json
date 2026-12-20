@@ -144,8 +144,8 @@
   },
   {
     "timestamp": "2026-11-28T15:34:56.956034+00:00",
-    "title": "Uncovering Jötunheim truths | God of War Ragnarök",
-    "game_name": "God of War Ragnarök",
+    "title": "Uncovering J\u00f6tunheim truths | God of War Ragnar\u00f6k",
+    "game_name": "God of War Ragnar\u00f6k",
     "source_video_id": "IbN3wvcBH_0",
     "cutscene_title": "Uncovering_J_tunheim_truths_letterbox.mp4",
     "top_question": "UNCOVERING J TUNHEIM TRUTHS | DID HE MAKE THE RIGHT CHOICE?",
@@ -404,5 +404,18 @@
     "status": "published",
     "gdrive_file_id": "1MJzoaJYus048_wMR672147VhXsbiuc7k",
     "source_url": "https://drive.usercontent.google.com/download?id=1MJzoaJYus048_wMR672147VhXsbiuc7k&export=download&confirm=t"
+  },
+  {
+    "timestamp": "2026-12-20T20:25:54.689957+00:00",
+    "title": " explainer",
+    "game_name": "Cyberpunk 2077",
+    "drive_file": "cyberpunk_2077.mp4",
+    "gdrive_file_id": "1MJzoaJYus048_wMR672147VhXsbiuc7k",
+    "source_video_id": "1MJzoaJYus048_wMR672147VhXsbiuc7k",
+    "source_name": "cyberpunk_2077.mp4",
+    "file": "mission_explainer.mp4",
+    "window": "0-71",
+    "published": false,
+    "status": "explainer_artifact"
   }
 ]
