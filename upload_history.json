@@ -144,8 +144,8 @@
   },
   {
     "timestamp": "2026-11-28T15:34:56.956034+00:00",
-    "title": "Uncovering J\u00f6tunheim truths | God of War Ragnar\u00f6k",
-    "game_name": "God of War Ragnar\u00f6k",
+    "title": "Uncovering Jötunheim truths | God of War Ragnarök",
+    "game_name": "God of War Ragnarök",
     "source_video_id": "IbN3wvcBH_0",
     "cutscene_title": "Uncovering_J_tunheim_truths_letterbox.mp4",
     "top_question": "UNCOVERING J TUNHEIM TRUTHS | DID HE MAKE THE RIGHT CHOICE?",
@@ -417,5 +417,20 @@
     "window": "0-71",
     "published": false,
     "status": "explainer_artifact"
+  },
+  {
+    "timestamp": "2026-12-20T22:38:25.073005+00:00",
+    "title": "Would You Have Made It Out? | cyberpunk 2077 #Shorts",
+    "game_name": "cyberpunk 2077",
+    "source_video_id": "1MJzoaJYus048_wMR672147VhXsbiuc7k",
+    "cutscene_title": "cyberpunk 2077",
+    "top_question": "WOULD YOU HAVE MADE IT OUT?",
+    "file": "cyberpunk_2077_letterbox.mp4",
+    "duration": 35.0,
+    "published": true,
+    "youtube_id": "-bTip-u-g4Y",
+    "status": "published",
+    "gdrive_file_id": "1MJzoaJYus048_wMR672147VhXsbiuc7k",
+    "source_url": "https://drive.usercontent.google.com/download?id=1MJzoaJYus048_wMR672147VhXsbiuc7k&export=download&confirm=t"
   }
 ]
