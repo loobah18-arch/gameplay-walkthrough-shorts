@@ -185,6 +185,8 @@ jobs:
           python3 -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install -U faster-whisper soundfile gdown
+          pip install -q 'torch==2.6.0' --index-url https://download.pytorch.org/whl/cpu
+          pip install -q kokoro
           sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 install -y -qq --no-install-recommends rclone 2>/dev/null || true
 
       - name: 🎬 Autonomous Cutscene Crawl, Question Hook & Letterbox Render
@@ -219,9 +221,9 @@ jobs:
           RETRY_COOLDOWN_MINUTES: ${{ vars.RETRY_COOLDOWN_MINUTES || '20' }}
         run: |
           set -euo pipefail
-          GAME_ARG=()
+          DRIVE_ARG=(--drive-file auto)
           if [ -n "$INPUT_GAME" ] && [ "$INPUT_GAME" != "auto" ]; then
-            GAME_ARG=(--game "$INPUT_GAME")
+            DRIVE_ARG=(--drive-file "${INPUT_GAME}.mp4")
           fi
 
           FORCE_ARG=()
@@ -240,10 +242,12 @@ jobs:
           while true; do
             echo "▶️ Daily job attempt ${attempt}/${MAX_ATTEMPTS} (slot_wait=${SLOT_WAIT})"
             set +e
-            python3 cli.py daily-job \
-              "${GAME_ARG[@]}" \
-              "${FORCE_ARG[@]}" \
-              --style "${SHORT_STYLE:-anidoc}" \
+            python3 cli.py mission-explainer \
+              "${DRIVE_ARG[@]}" \
+              --game auto \
+              --mission "the mission" \
+              --engine auto \
+              --output output/mission_explainer.mp4 \
               "${UPLOAD_ARG[@]}"
             rc=$?
             set -e

@@ -1,9 +1,7 @@
 name: 🎙️ Mission Explainer (Kokoro voice, Drive source)
 
 on:
-  schedule:
-    # Daily 22:30 IST explainer (artifact only; daily cutscene pipeline unchanged).
-    - cron: '0 17 * * *'
+  # Manual only: the daily 22:30 IST pipeline now renders+publishes explainers.
   workflow_dispatch:
     inputs:
       ref_branch:

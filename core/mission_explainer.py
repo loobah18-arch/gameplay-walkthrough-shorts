@@ -904,6 +904,13 @@ def fetch_drive_window(file_ref: str, out_path: str, window_seconds: float = 85.
     return path
 
 
+def explainer_title(script: str, game: str, mission: str) -> str:
+    """Short title from the script's first sentence (the claim), capped for YouTube."""
+    first = (script or "").strip().split(".")[0].strip()
+    title = first if len(first.split()) >= 3 else f"{mission} | {game}"
+    return title[:90].strip()
+
+
 def build_explainer(source: str, output: str, script: Optional[str] = None,
                     transcript: str = "", game: str = "Epic Game", mission: str = "mission",
                     voice: str = "en-US-ChristopherNeural",
@@ -1114,7 +1121,7 @@ def build_explainer(source: str, output: str, script: Optional[str] = None,
         check=True,
     )
     print(f"🎬 Mission explainer rendered ({len(cues)} beats, window {w0}-{w1}s) -> {final}")
-    return final
+    return final, script
 
 
 def main(argv=None) -> int:
@@ -1160,7 +1167,7 @@ def main(argv=None) -> int:
     if args.drive_file:
         fetched = os.path.join(os.environ.get("TMPDIR", "temp"), "drive_mission_source.mp4")
         source, drive_video = fetch_drive_window_ex(args.drive_file, fetched)
-    out = build_explainer(
+    out, _script = build_explainer(
         source, args.output, script=script or None, transcript=transcript,
         game=args.game, mission=args.mission, voice=args.voice, mission_window=window,
         source_words=source_words, engine=args.engine, tail_seconds=args.tail_seconds,

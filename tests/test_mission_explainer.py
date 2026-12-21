@@ -2,6 +2,7 @@ import unittest
 
 from core.mission_explainer import (
     detect_mission_window,
+    explainer_title,
     group_words,
     kokoro_speeds,
     map_aligned_times,
@@ -223,6 +224,13 @@ class TestMissionExplainer(unittest.TestCase):
                                  window="642-733", history_path=hist)
             with open(hist, encoding="utf-8") as f:
                 self.assertEqual(len(json.load(f)), 2)
+
+    def test_explainer_title_from_first_sentence(self):
+        self.assertEqual(
+            explainer_title("Never walk into a drug lab uninvited. More text here.", "GTA 6", "the heist"),
+            "Never walk into a drug lab uninvited",
+        )
+        self.assertEqual(explainer_title("Too short.", "GTA 6", "the heist"), "the heist | GTA 6")
 
     def test_beat_pops_when_keyword_is_spoken(self):
         import os

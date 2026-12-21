@@ -1019,19 +1019,66 @@ def cmd_mission_explainer(args):
         from core.mission_explainer import fetch_drive_window_ex
         fetched = os.path.join(os.environ.get("TMPDIR", "temp"), "drive_mission_source.mp4")
         source, drive_video = fetch_drive_window_ex(drive_file, fetched)
-    out = build_explainer(
+    if drive_video and getattr(args, "game", "") in ("auto", ""):
+        args.game = re.sub(r"[_\-]+", " ", re.sub(r"\.[^.]+$", "", drive_video.get("name", "game"))).strip().title() or "Gameplay"
+    out, explainer_script = build_explainer(
         source, args.output, script=script or None, transcript=transcript,
         game=args.game, mission=args.mission, voice=args.voice, mission_window=window,
         source_words=source_words, engine=getattr(args, "engine", "auto"),
         tail_seconds=getattr(args, "tail_seconds", 18.0),
     )
-    if drive_video and getattr(args, "game", "") in ("auto", ""):
-        args.game = re.sub(r"[_\-]+", " ", re.sub(r"\.[^.]+$", "", drive_video.get("name", "game"))).strip().title() or "Gameplay"
-    if drive_video:
+    if getattr(args, "upload", False):
+        from core.gameplay_montage import probe_duration as _probe_dur
+        from core.mission_explainer import explainer_title
+        from core.youtube_uploader import YouTubeUploader
+
+        uploader = YouTubeUploader()
+        publish = True
+        slot_reason = ""
+        if _slot_wait_enabled():
+            from core import publish_slot
+
+            publish, slot_reason = publish_slot.wait_for_slot(uploader.history_path)
+            print(("🕛 " if publish else "⛔ Not publishing: ") + slot_reason, flush=True)
+        extra = {
+            "drive_file": (drive_video or {}).get("name", ""),
+            "gdrive_file_id": (drive_video or {}).get("id", ""),
+            "window": (drive_video or {}).get("_window", ""),
+            "status": "explainer_artifact",
+        }
+        if publish:
+            record = uploader.publish_short(
+                video_path=out,
+                title=explainer_title(explainer_script, args.game, args.mission),
+                game_name=args.game,
+                source_video_id=(drive_video or {}).get("id", ""),
+                cutscene_title=args.mission,
+                top_question="",
+                duration=_probe_dur(out),
+                transcript=explainer_script,
+                extra=extra,
+            )
+            if not record.get("published"):
+                raise RuntimeError("YouTube upload did not complete (see the upload error above). "
+                                   "The render is saved as an artifact.")
+        else:
+            uploader.record_upload(
+                video_file=out,
+                title=explainer_title(explainer_script, args.game, args.mission),
+                game_name=args.game,
+                source_video_id=(drive_video or {}).get("id", ""),
+                cutscene_title=args.mission,
+                top_question="",
+                published=False,
+                duration=_probe_dur(out),
+                extra=extra,
+            )
+            if slot_reason:
+                raise SlotMissedError(slot_reason)
+    elif drive_video:
         from core.mission_explainer import record_explainer_use
         record_explainer_use(drive_video, os.path.basename(out), args.game, args.mission)
     print(f"✅ Mission explainer rendered: {out}")
-
 
 def main():
     parser = argparse.ArgumentParser(
@@ -1152,6 +1199,8 @@ def main():
     p_exp.add_argument("--end", type=float, default=None, help="Mission end override")
     p_exp.add_argument("--drive-file", default="", help="Mission source file in the linked Drive folder (name/id)")
     p_exp.add_argument("--tail-seconds", type=float, default=18.0, help="Seconds of original-audio clips after narration")
+    p_exp.add_argument("--upload", action="store_true", default=False, help="Publish to YouTube (slot-gated when SLOT_WAIT set)")
+    p_exp.add_argument("--no-upload", dest="upload", action="store_false", help="Artifact only (default)")
     p_exp.set_defaults(func=cmd_mission_explainer)
 
     args = parser.parse_args()
