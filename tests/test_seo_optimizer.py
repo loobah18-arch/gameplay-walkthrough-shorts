@@ -34,6 +34,16 @@ class TestSEOOptimizer(unittest.TestCase):
         self.assertIn("connor", seo["tags"])
         self.assertGreaterEqual(len(seo["tags"]), 10)
 
+    def test_placeholder_mission_uses_script_title(self):
+        seo = build_seo_metadata(
+            title="Never take the obvious way through this mission",
+            game_name="Cyberpunk 2077",
+            cutscene_title="the mission",
+            transcript="Never take the obvious way through this mission.",
+        )
+        self.assertTrue(seo["title"].startswith("Never take the obvious way"))
+        self.assertNotIn("the mission |", seo["title"])
+
     def test_build_seo_metadata_handles_generic_chapter_and_ragnarok_tags(self):
         seo = build_seo_metadata(
             title="The final decision | Cyberpunk 2077",

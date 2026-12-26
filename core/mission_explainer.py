@@ -575,8 +575,15 @@ def write_mission_script(game: str, mission: str, transcript: str) -> str:
         freq[tok] = freq.get(tok, 0) + 1
     top = [w for w, _ in sorted(freq.items(), key=lambda kv: -kv[1])[:4]]
     detail = ", ".join(top[:3]).lower() if top else "the key decision"
+    m = (mission or "").strip()
+    if not m or m.lower() in {"mission", "the mission"}:
+        mission_phrase = "this mission"
+    elif m.lower().startswith(("the ", "a ", "an ")):
+        mission_phrase = f"{m} mission"
+    else:
+        mission_phrase = f"the {m} mission"
     return (
-        f"Never take the obvious way through the {mission} mission. "
+        f"Never take the obvious way through {mission_phrase}. "
         f"In {game}, the goal looks simple at first, but everything hinges on {detail}. "
         f"The danger builds step by step, and one wrong move changes the outcome. "
         f"That is why this choice matters: it decides who makes it out, and what the mission costs."
@@ -671,7 +678,27 @@ def pick_unused_video(videos: List[dict], history_path: Optional[str] = None) ->
     for v in videos:
         if str(v.get("id")) not in used and str(v.get("name")) not in used:
             return v
-    return videos[0] if videos else None
+    if not videos:
+        return None
+    # All files used: recycle the least-recently-used one instead of always
+    # picking the first file in the folder.
+    last_used = {}
+    for i, e in enumerate(entries):
+        if not isinstance(e, dict):
+            continue
+        ts = str(e.get("timestamp") or "")
+        ep = e.get("extra") if isinstance(e.get("extra"), dict) else {}
+        keys = [e.get(k) for k in ("gdrive_file_id", "source_video_id", "source_name", "drive_file")]
+        keys += [ep.get(k) for k in ("gdrive_file_id", "source_video_id")]
+        for key in keys:
+            if key:
+                last_used[str(key)] = (ts, i)
+
+    def _lr_key(v):
+        stamps = [last_used.get(k) for k in (str(v.get("id", "")), str(v.get("name", ""))) if k in last_used]
+        return max(stamps) if stamps else ("", -1)
+
+    return min(videos, key=_lr_key)
 
 
 def _history_entries(history_path: Optional[str] = None) -> List[dict]:
@@ -751,17 +778,40 @@ def choose_mission_window(duration: float, black_spans_list: Sequence[Tuple[floa
     # Legacy history entries recorded before window stamps existed:
     # treat the first skip_blocks blocks as already used.
     blocks = blocks[max(0, int(skip_blocks)):] or blocks
-    first_candidate = None
-    for bs, be in blocks:
-        cand = densest_in_span(bs, be, cuts, window_seconds)
-        if first_candidate is None:
-            first_candidate = cand
-        overlap = 0.0
-        for us, ue in used_windows:
-            overlap = max(overlap, min(cand[1], ue) - max(cand[0], us))
-        if overlap <= 30.0:
+    candidates = [densest_in_span(bs, be, cuts, window_seconds) for bs, be in blocks]
+
+    def _overlap(cand):
+        return max((min(cand[1], ue) - max(cand[0], us) for us, ue in used_windows), default=0.0)
+
+    for cand in candidates:
+        if _overlap(cand) <= 30.0:
             return cand
-    return first_candidate
+    # All densest block windows are used: look for another unused slice inside
+    # the blocks (e.g. a long file with no black-screen breaks).
+    import bisect
+
+    sorted_cuts = sorted(cuts)
+    for bs, be in blocks:
+        starts = [bs] + [c for c in sorted_cuts if bs <= c < be]
+        best, best_count = None, -1
+        for s0 in starts:
+            cand = (round(s0, 2), round(min(be, s0 + window_seconds), 2))
+            if cand[1] - cand[0] < 30.0 or _overlap(cand) > 30.0:
+                continue
+            lo = bisect.bisect_left(sorted_cuts, s0)
+            hi = bisect.bisect_left(sorted_cuts, cand[1])
+            count = hi - lo
+            if count > best_count:
+                best, best_count = cand, count
+        if best is not None:
+            return best
+    # Everything used: recycle the block whose matching used window is oldest.
+    oldest = []
+    for cand in candidates:
+        idxs = [i for i, (us, ue) in enumerate(used_windows)
+                if min(cand[1], ue) - max(cand[0], us) > 30.0]
+        oldest.append((max(idxs) if idxs else -1, cand))
+    return min(oldest, key=lambda x: x[0])[1]
 
 
 def windowless_use_count(video: dict, history_path: Optional[str] = None) -> int:

@@ -129,8 +129,9 @@ class YouTubeUploader:
         }
         if extra:
             for k, v in extra.items():
-                if v not in (None, ""):
-                    entry[k] = v
+                if v in (None, "") or (published and k == "status"):
+                    continue
+                entry[k] = v
 
         history.append(entry)
         try:

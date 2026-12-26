@@ -68,6 +68,8 @@ GENERIC_SCENE_TITLES = {
     "interrogation",
     "gameplay",
     "walkthrough",
+    "mission",
+    "the mission",
 }
 
 _BOILERPLATE_RE = re.compile(

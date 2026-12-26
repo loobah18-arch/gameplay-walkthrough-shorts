@@ -147,6 +147,15 @@ class TestMissionExplainer(unittest.TestCase):
             with open(hist, "w", encoding="utf-8") as f:
                 json.dump([{"source_video_id": "aaa"}, {"source_video_id": "bbb"}], f)
             self.assertEqual(pick_unused_video(videos, history_path=hist)["id"], "aaa")
+            # With timestamps, all-used rotation recycles the least recently used file.
+            with open(hist, "w", encoding="utf-8") as f:
+                json.dump([{"source_video_id": "aaa", "timestamp": "2026-12-24T18:00:00+00:00"},
+                           {"source_video_id": "bbb", "timestamp": "2026-12-25T18:00:00+00:00"}], f)
+            self.assertEqual(pick_unused_video(videos, history_path=hist)["id"], "aaa")
+            with open(hist, "w", encoding="utf-8") as f:
+                json.dump([{"source_video_id": "aaa", "timestamp": "2026-12-25T18:00:00+00:00"},
+                           {"source_video_id": "bbb", "timestamp": "2026-12-24T18:00:00+00:00"}], f)
+            self.assertEqual(pick_unused_video(videos, history_path=hist)["id"], "bbb")
 
     def test_map_aligned_times_with_drop(self):
         script = [
@@ -204,6 +213,23 @@ class TestMissionExplainer(unittest.TestCase):
                                            skip_blocks=windowless_use_count(video, hist))
             self.assertGreaterEqual(picked[0], 408.0)
 
+    def test_choose_mission_window_advances_inside_used_blocks(self):
+        cuts = [float(i) for i in range(0, 1000, 5)]
+        blacks = [(400.0, 408.0)]
+        first = choose_mission_window(1000.0, blacks, cuts, used_windows=[], window_seconds=85.0)
+        second = choose_mission_window(1000.0, blacks, cuts, used_windows=[first], window_seconds=85.0)
+        third = choose_mission_window(1000.0, blacks, cuts, used_windows=[first, second], window_seconds=85.0)
+        self.assertNotEqual(third, first)
+        for used in (first, second):
+            self.assertLessEqual(min(third[1], used[1]) - max(third[0], used[0]), 30.0)
+
+    def test_choose_mission_window_advances_within_long_block(self):
+        cuts = [float(i) for i in range(0, 1000, 5)]
+        first = choose_mission_window(1000.0, [], cuts, used_windows=[], window_seconds=85.0)
+        second = choose_mission_window(1000.0, [], cuts, used_windows=[first], window_seconds=85.0)
+        overlap = min(first[1], second[1]) - max(first[0], second[0])
+        self.assertLessEqual(overlap, 30.0)
+
     def test_record_dedupes_by_window(self):
         import json
         import os
@@ -259,6 +285,13 @@ class TestMissionExplainer(unittest.TestCase):
                                       "Connor interrogates the deviant android in the basement")
         self.assertIn("interrogation", script.lower())
         self.assertGreaterEqual(len(script.split()), 40)
+
+    def test_fallback_script_handles_placeholder_mission(self):
+        script = write_mission_script("Cyberpunk 2077", "the mission", "")
+        self.assertNotIn("the the mission mission", script.lower())
+        self.assertIn("through this mission", script.lower())
+        script = write_mission_script("Cyberpunk 2077", "the heist", "")
+        self.assertIn("through the heist mission", script.lower())
 
 
     def test_humanize_take_end_to_end(self):

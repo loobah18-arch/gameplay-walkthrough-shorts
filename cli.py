@@ -1044,7 +1044,6 @@ def cmd_mission_explainer(args):
             "drive_file": (drive_video or {}).get("name", ""),
             "gdrive_file_id": (drive_video or {}).get("id", ""),
             "window": (drive_video or {}).get("_window", ""),
-            "status": "explainer_artifact",
         }
         if publish:
             record = uploader.publish_short(
@@ -1071,7 +1070,7 @@ def cmd_mission_explainer(args):
                 top_question="",
                 published=False,
                 duration=_probe_dur(out),
-                extra=extra,
+                extra={**extra, "status": "explainer_artifact"},
             )
             if slot_reason:
                 raise SlotMissedError(slot_reason)

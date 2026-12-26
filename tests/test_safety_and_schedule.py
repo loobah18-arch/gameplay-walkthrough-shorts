@@ -90,6 +90,18 @@ class TestSafetyAndSchedule(unittest.TestCase):
         l2 = gate.evaluate_hourly_candles([1000, 3000] + [1500] * 24)
         self.assertTrue(l2["can_upload"])
 
+    def test_published_record_keeps_published_status(self):
+        import os
+        from core.youtube_uploader import YouTubeUploader
+        with tempfile.TemporaryDirectory() as tmp:
+            up = YouTubeUploader(history_path=os.path.join(tmp, "upload_history.json"))
+            rec = up.record_upload(
+                video_file="x.mp4", title="t", game_name="G", source_video_id="id",
+                cutscene_title="m", published=True, youtube_id="yt1",
+                extra={"status": "explainer_artifact"},
+            )
+            self.assertEqual(rec["status"], "published")
+
     def test_resolve_oauth_env_supports_bare_and_prefixed_keys(self):
         with patch_env({"CLIENT_ID": "cid_bare", "CLIENT_SECRET": "sec_bare", "REFRESH_TOKEN": "ref_bare"}):
             oauth = _resolve_oauth_env()

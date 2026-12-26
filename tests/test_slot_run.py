@@ -119,7 +119,7 @@ class TestWorkflowWiring(unittest.TestCase):
         cls.on = cls.wf[True] if True in cls.wf else cls.wf["on"]
         cls.gate_env = cls.wf["jobs"]["preflight_gate"]["steps"][-1]["env"]
         steps = cls.wf["jobs"]["daily_walkthrough_short"]["steps"]
-        cls.clip_env = next(s for s in steps if "cli.py daily-job" in s.get("run", ""))["env"]
+        cls.clip_env = next(s for s in steps if "cli.py mission-explainer" in s.get("run", ""))["env"]
 
     def test_slot_run_input(self):
         inp = self.on["workflow_dispatch"]["inputs"]["slot_run"]
