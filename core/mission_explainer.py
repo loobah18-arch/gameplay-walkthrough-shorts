@@ -14,6 +14,7 @@ sentence boundaries (word-boundary events are not emitted by this version).
 """
 import asyncio
 import json
+import math
 import os
 import re
 import subprocess
@@ -650,6 +651,15 @@ def plan_tail_clips(w0: float, w1: float, cuts: Sequence[float], count: int = 6,
     return out
 
 
+def plan_tail_clips_for(w0: float, w1: float, cuts: Sequence[float],
+                        tail_seconds: float) -> List[Tuple[float, float]]:
+    """Plan tail clips whose combined length stays within `tail_seconds`."""
+    if not tail_seconds or tail_seconds <= 0:
+        return []
+    count = max(1, math.ceil(tail_seconds / 3.0))
+    return plan_tail_clips(w0, w1, cuts, count=count, clip_len=tail_seconds / count)
+
+
 def _history_path() -> str:
     return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "upload_history.json")
 
@@ -969,12 +979,18 @@ def build_explainer(source: str, output: str, script: Optional[str] = None,
                     engine: str = "auto",
                     tail_seconds: float = 18.0,
                     game_bed_volume: float = 0.0,
-                    workdir: Optional[str] = None) -> str:
+                    workdir: Optional[str] = None) -> Tuple[str, str]:
     """Render a narrated one-mission explainer Short (see module docstring).
 
     Structure: narration explains the mission over its opening scenes
     (voice only, no bed/music), then the mission's own clips play with
     original audio for `tail_seconds`."""
+    if mission_window is not None:
+        if len(mission_window) != 2:
+            raise ValueError(f"mission_window must be (start, end); got {mission_window!r}")
+        mw0, mw1 = mission_window
+        if not (math.isfinite(mw0) and math.isfinite(mw1)) or mw0 < 0 or mw1 <= mw0:
+            raise ValueError(f"mission_window must satisfy 0 <= start < end; got {mission_window!r}")
     if not os.path.isfile(source):
         raise FileNotFoundError(source)
     duration = probe_duration(source)
@@ -1003,7 +1019,7 @@ def build_explainer(source: str, output: str, script: Optional[str] = None,
     words = align_words_to_audio(narr_path, words, script)
     print(f"🎚️ Humanized take ({resolved}, tighten3 + pace fit) -> {len(words)} timed words")
     cues = group_words(words)
-    narr_end = words[-1]["e"] + 0.4 if words else 10.0
+    narr_end = probe_duration(narr_path) or (words[-1]["e"] + 0.4 if words else 10.0)
     print(f"🎙️ Narration: {len(words)} words, {len(cues)} beats, {narr_end:.1f}s")
 
     # Visuals: narration over the mission's opening 60%, one segment per beat in order.
@@ -1035,9 +1051,7 @@ def build_explainer(source: str, output: str, script: Optional[str] = None,
         seg_paths.append(seg)
 
     # Tail: the mission's own later clips play with original audio after the narration.
-    tail_clips = (plan_tail_clips(w0, w1, cuts, count=max(3, int(round(tail_seconds / 3.0))),
-                                  clip_len=3.0)
-                  if tail_seconds and tail_seconds > 0 else [])
+    tail_clips = plan_tail_clips_for(w0, w1, cuts, tail_seconds)
     tail_audio_parts: List[str] = []
     tail_words: List[dict] = []
     tail_offset = 0.0
@@ -1208,6 +1222,8 @@ def main(argv=None) -> int:
         with open(args.source_words_json, encoding="utf-8") as f:
             source_words = json.load(f)
     window = None
+    if (args.start is None) != (args.end is None):
+        raise ValueError("--start and --end must be provided together")
     if args.start is not None and args.end is not None:
         window = (args.start, args.end)
     source = args.source or ""

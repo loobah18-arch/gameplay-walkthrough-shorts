@@ -1008,8 +1008,12 @@ def cmd_mission_explainer(args):
         with open(args.source_words_json, encoding="utf-8") as f:
             source_words = _json.load(f)
     window = None
-    if getattr(args, "start", None) is not None and getattr(args, "end", None) is not None:
-        window = (args.start, args.end)
+    start, end = getattr(args, "start", None), getattr(args, "end", None)
+    if (start is None) != (end is None):
+        print("❌ --start and --end must be provided together")
+        sys.exit(1)
+    if start is not None and end is not None:
+        window = (start, end)
     source = getattr(args, "source", "") or ""
     drive_video = None
     drive_file = getattr(args, "drive_file", "") or ""

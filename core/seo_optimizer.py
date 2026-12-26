@@ -304,7 +304,8 @@ def build_seo_metadata(
         desc_lines.append(f"Scene: {clean_scene}")
     if matched_chars:
         desc_lines.append(f"Characters: {', '.join(matched_chars)}")
-    if source_video_id:
+    # Only link a real YouTube video id (Drive ids / hash fallbacks are not YouTube URLs).
+    if re.fullmatch(r"[A-Za-z0-9_-]{11}", str(source_video_id or "").strip()):
         desc_lines.append(f"Source walkthrough: https://www.youtube.com/watch?v={source_video_id}")
     desc_lines.extend([
         "",

@@ -93,6 +93,12 @@ class TestCLI(unittest.TestCase):
         }
         self.assertIsNone(cli._select_verified_cutscene(valid_cand, fetcher_age, analyzer, crawler))
 
+    def test_mission_explainer_requires_start_and_end_together(self):
+        with patch.object(sys, "argv", ["cli.py", "mission-explainer", "--start", "5"]):
+            with self.assertRaises(SystemExit) as ctx:
+                cli.main()
+        self.assertEqual(ctx.exception.code, 1)
+
     def test_resolve_scene_title_avoids_40_char_filename_truncation(self):
         long_chapter = "Connor Confronts Hank on the Rooftop Under Rain"
         short_out = "Connor_Confronts_Hank_on_the_Rooftop_Und_letterbox.mp4"

@@ -1,6 +1,7 @@
 import unittest
 
 from core.mission_explainer import (
+    build_explainer,
     detect_mission_window,
     explainer_title,
     group_words,
@@ -11,6 +12,7 @@ from core.mission_explainer import (
     pick_unused_video,
     plan_humanize_cuts,
     plan_tail_clips,
+    plan_tail_clips_for,
     record_explainer_use,
     choose_mission_window,
     mission_blocks,
@@ -84,6 +86,21 @@ class TestMissionExplainer(unittest.TestCase):
         for a, b in clips:
             self.assertLessEqual(b, 100.0)
             self.assertAlmostEqual(b - a, 3.0, places=1)
+
+    def test_plan_tail_clips_respects_tail_seconds_budget(self):
+        default = plan_tail_clips_for(0.0, 100.0, cuts=[], tail_seconds=18.0)
+        self.assertEqual(len(default), 6)
+        self.assertAlmostEqual(default[0][1] - default[0][0], 3.0, places=1)
+        custom = plan_tail_clips_for(0.0, 100.0, cuts=[], tail_seconds=7.0)
+        total = sum(b - a for a, b in custom)
+        self.assertLessEqual(total, 7.0 + 0.01)
+        self.assertGreaterEqual(total, 6.5)
+        self.assertEqual(plan_tail_clips_for(0.0, 100.0, cuts=[], tail_seconds=0), [])
+
+    def test_build_explainer_rejects_invalid_mission_window(self):
+        for bad in ((10.0, 10.0), (20.0, 10.0), (-1.0, 10.0)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                build_explainer("unused.mp4", "out.mp4", mission_window=bad)
 
     def test_words_from_alignment_strips_tags(self):
         def align(text):

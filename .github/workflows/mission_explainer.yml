@@ -60,7 +60,7 @@ jobs:
           python3 -m pip install -q 'torch==2.6.0' --index-url https://download.pytorch.org/whl/cpu
           python3 -m pip install -q kokoro soundfile numpy edge-tts faster-whisper
 
-      - name: 🎙️ Render explainer (Kokoro am_adam voice, ElevenLabs if secrets set)
+      - name: 🎙️ Render explainer (engine auto: Kokoro am_adam, then ElevenLabs/Piper/Edge)
         env:
           DRIVE_FILE: ${{ inputs.drive_file }}
           GAME_NAME: ${{ inputs.game }}
@@ -78,9 +78,9 @@ jobs:
             ARGS+=(--script "$SCRIPT_TEXT")
           fi
           if [ -n "${ELEVENLABS_API_KEY:-}" ] && [ -n "${ELEVENLABS_VOICE_ID:-}" ]; then
-            echo "🎙️ ElevenLabs credentials present: rendering with the repo voice."
+            echo "🎙️ ElevenLabs credentials present: engine auto uses Kokoro if installed, else ElevenLabs."
           else
-            echo "::warning title=No ElevenLabs secrets::ELEVENLABS_API_KEY/ELEVENLABS_VOICE_ID not set; falling back to Edge TTS voice."
+            echo "::warning title=No ElevenLabs secrets::ELEVENLABS_API_KEY/ELEVENLABS_VOICE_ID not set; engine auto uses local Kokoro when available, else Piper/Edge fallback."
           fi
           python3 cli.py mission-explainer "${ARGS[@]}"
 

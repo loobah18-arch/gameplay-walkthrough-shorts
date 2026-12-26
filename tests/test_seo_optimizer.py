@@ -69,6 +69,17 @@ class TestSEOOptimizer(unittest.TestCase):
         self.assertNotIn("godofwarragnark", gow["tags"])
         self.assertIn("#GodOfWarRagnarok", gow["hashtags"])
 
+    def test_drive_id_is_not_linked_as_youtube_video(self):
+        seo = build_seo_metadata(
+            title="Never take the obvious way through this mission",
+            game_name="Cyberpunk 2077",
+            source_video_id="1MJzoaJYus048_wMR672147VhXsbiuc7k",
+            cutscene_title="the mission",
+            transcript="Never take the obvious way through this mission.",
+        )
+        self.assertNotIn("youtube.com/watch", seo["description"])
+        self.assertNotIn("Source walkthrough", seo["description"])
+
     def test_build_seo_metadata_avoids_duplicate_history_title(self):
         first = build_seo_metadata(
             title="The final decision | Detroit: Become Human",

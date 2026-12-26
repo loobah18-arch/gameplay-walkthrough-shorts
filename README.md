@@ -3,7 +3,7 @@
 Turns long gameplay walkthroughs (from your Google Drive folder) into vertical (9:16) cutscene-style YouTube Shorts. Rendering runs on GitHub Actions (not on your phone).
 
 ## What it does now (current)
-- **Two on-screen styles** (`--style`, workflow input `short_style`): `anidoc` (default: question hook + karaoke pop captions) or `gta` (GTA 6 heist-reference look: blurred-fill frame, running yellow GTA number, keyword pops, plain game-style subtitles, bottom progress bar, statement hook).
+- **Two on-screen styles for clip renders** (`render-cloud-job --style`, `render_walkthrough_short.yml` input `short_style`): `anidoc` (default: question hook + karaoke pop captions) or `gta` (GTA 6 heist-reference look: blurred-fill frame, running yellow GTA number, keyword pops, plain game-style subtitles, bottom progress bar, statement hook). The daily workflow renders narrated mission explainers with AniDoc-style captions and a progress bar.
 - **Source: Google Drive folder only** (no YouTube source download/cookies for the daily pipeline).
 - Finds a good cinematic/hook moment, then **fetches/cuts only that needed section** (range-seek via authenticated rclone) — it does **not** download the whole video when range-seek works (falls back to authenticated download+cut only if needed).
 - Renders a 1080x1920 letterbox Short with styled subtitles/question hook and quality checks (skips frozen/end-screen/menu/overlay/low-dialogue clips).
