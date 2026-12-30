@@ -1025,11 +1025,17 @@ def cmd_mission_explainer(args):
         source, drive_video = fetch_drive_window_ex(drive_file, fetched)
     if drive_video and getattr(args, "game", "") in ("auto", ""):
         args.game = re.sub(r"[_\-]+", " ", re.sub(r"\.[^.]+$", "", drive_video.get("name", "game"))).strip().title() or "Gameplay"
+    if str(getattr(args, "mission", "") or "").strip().lower() in ("", "mission", "the mission"):
+        args.mission = "main story"
+    variant = 0
+    if drive_video:
+        from core.mission_explainer import _video_use_count
+        variant = _video_use_count(drive_video)
     out, explainer_script = build_explainer(
         source, args.output, script=script or None, transcript=transcript,
         game=args.game, mission=args.mission, voice=args.voice, mission_window=window,
         source_words=source_words, engine=getattr(args, "engine", "auto"),
-        tail_seconds=getattr(args, "tail_seconds", 18.0),
+        tail_seconds=getattr(args, "tail_seconds", 18.0), script_variant=variant,
     )
     if getattr(args, "upload", False):
         from core.gameplay_montage import probe_duration as _probe_dur

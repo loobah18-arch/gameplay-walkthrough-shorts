@@ -34,6 +34,10 @@ class TestSEOOptimizer(unittest.TestCase):
         self.assertIn("connor", seo["tags"])
         self.assertGreaterEqual(len(seo["tags"]), 10)
 
+    def test_placeholder_main_story_treated_as_generic(self):
+        self.assertEqual(clean_scene_title("main story", "Gta V"), "")
+        self.assertEqual(clean_scene_title("the main story", "Gta V"), "")
+
     def test_placeholder_mission_uses_script_title(self):
         seo = build_seo_metadata(
             title="Never take the obvious way through this mission",

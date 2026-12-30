@@ -306,9 +306,23 @@ class TestMissionExplainer(unittest.TestCase):
     def test_fallback_script_handles_placeholder_mission(self):
         script = write_mission_script("Cyberpunk 2077", "the mission", "")
         self.assertNotIn("the the mission mission", script.lower())
-        self.assertIn("through this mission", script.lower())
+        self.assertIn("this mission", script.lower())
         script = write_mission_script("Cyberpunk 2077", "the heist", "")
-        self.assertIn("through the heist mission", script.lower())
+        self.assertIn("the heist mission", script.lower())
+
+    def test_fallback_script_and_title_vary_between_runs(self):
+        script = write_mission_script("Gta V", "main story", "", variant=0)
+        self.assertIn("this mission", script.lower())
+        self.assertNotIn("main story mission", script.lower())
+        titles = {
+            explainer_title(write_mission_script("Gta V", "the mission", "", variant=v),
+                            "Gta V", "the mission")
+            for v in range(8)
+        }
+        self.assertEqual(len(titles), 8, titles)
+        self.assertNotIn("the mission", titles)
+        self.assertEqual(explainer_title("Too short.", "GTA 6", "the mission"),
+                         "A Mission Worth Watching")
 
 
     def test_humanize_take_end_to_end(self):

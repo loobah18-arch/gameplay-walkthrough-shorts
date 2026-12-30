@@ -13,6 +13,7 @@ Word timings inside a sentence are char-proportional between Edge TTS
 sentence boundaries (word-boundary events are not emitted by this version).
 """
 import asyncio
+import hashlib
 import json
 import math
 import os
@@ -545,8 +546,12 @@ def tts_narrate(text: str, engine: str, voice: str, out_path: str) -> List[dict]
     return edge_narrate(text, voice, out_path)
 
 
-def write_mission_script(game: str, mission: str, transcript: str) -> str:
-    """Auto-write the explanation from the mission transcript (LLM, else template)."""
+def write_mission_script(game: str, mission: str, transcript: str, variant: int = 0) -> str:
+    """Auto-write the explanation from the mission transcript (LLM, else template).
+
+    Without an LLM key the fallback rotates its wording by source/variant so
+    consecutive uploads do not share the same sentence and title."""
+
     from core.hook_writer import _chat
 
     user = (
@@ -577,18 +582,36 @@ def write_mission_script(game: str, mission: str, transcript: str) -> str:
     top = [w for w, _ in sorted(freq.items(), key=lambda kv: -kv[1])[:4]]
     detail = ", ".join(top[:3]).lower() if top else "the key decision"
     m = (mission or "").strip()
-    if not m or m.lower() in {"mission", "the mission"}:
+    if not m or m.lower() in {"mission", "the mission", "main story", "the main story"}:
         mission_phrase = "this mission"
     elif m.lower().startswith(("the ", "a ", "an ")):
         mission_phrase = f"{m} mission"
     else:
         mission_phrase = f"the {m} mission"
-    return (
-        f"Never take the obvious way through {mission_phrase}. "
-        f"In {game}, the goal looks simple at first, but everything hinges on {detail}. "
-        f"The danger builds step by step, and one wrong move changes the outcome. "
-        f"That is why this choice matters: it decides who makes it out, and what the mission costs."
-    )
+    seed = hashlib.sha1(f"{game}|{mission}".encode("utf-8")).hexdigest()
+    n = int(seed[:8], 16) + int(variant)
+    opener = [
+        f"Never take the obvious way through {mission_phrase}.",
+        f"One wrong move ruins everything in {mission_phrase}.",
+        f"{mission_phrase[:1].upper() + mission_phrase[1:]} hides a choice nobody sees coming.",
+        f"Most players miss the real trap in {mission_phrase}.",
+        f"{mission_phrase[:1].upper() + mission_phrase[1:]} looks easy until it turns on you.",
+        f"Everyone walks into {mission_phrase} with the wrong plan.",
+        f"The real danger in {mission_phrase} is not what you expect.",
+        f"{mission_phrase[:1].upper() + mission_phrase[1:]} changes everything in one second.",
+    ][n % 8]
+    mid = [
+        f"In {game}, {mission_phrase} looks simple at first, but everything hinges on {detail}.",
+        f"{game} sets up {mission_phrase} as a straight job, then {detail} flips the whole plan.",
+        f"What starts as a normal task in {game} turns on {detail} before anyone is ready.",
+    ][(n // 8) % 3]
+    closer = [
+        "The danger builds step by step, and one wrong move changes the outcome. That is why this choice matters: it decides who makes it out, and what the mission costs.",
+        "Every step tightens the pressure until the final choice decides who walks away. That is what makes this moment impossible to forget.",
+        "The plan falls apart piece by piece, and the last decision is the one that counts. One call changes who makes it out and who gets left behind.",
+        "Nobody sees the turn coming until it is too late. In the end, the whole outcome rests on a single call.",
+    ][(n // 24) % 4]
+    return f"{opener} {mid} {closer}"
 
 
 STOPWORDS = {"THE", "A", "AN", "IS", "IT", "TO", "OF", "AND", "OR", "BUT", "IN", "ON", "WITH"}
@@ -967,7 +990,9 @@ def fetch_drive_window(file_ref: str, out_path: str, window_seconds: float = 85.
 def explainer_title(script: str, game: str, mission: str) -> str:
     """Short title from the script's first sentence (the claim), capped for YouTube."""
     first = (script or "").strip().split(".")[0].strip()
-    title = first if len(first.split()) >= 3 else f"{mission} | {game}"
+    placeholder = (mission or "").strip().lower() in {"", "mission", "the mission", "main story", "the main story"}
+    fallback = "A Mission Worth Watching" if placeholder else f"{mission} | {game}"
+    title = first if len(first.split()) >= 3 else fallback
     return title[:90].strip()
 
 
@@ -979,7 +1004,8 @@ def build_explainer(source: str, output: str, script: Optional[str] = None,
                     engine: str = "auto",
                     tail_seconds: float = 18.0,
                     game_bed_volume: float = 0.0,
-                    workdir: Optional[str] = None) -> Tuple[str, str]:
+                    workdir: Optional[str] = None,
+                    script_variant: int = 0) -> Tuple[str, str]:
     """Render a narrated one-mission explainer Short (see module docstring).
 
     Structure: narration explains the mission over its opening scenes
@@ -1000,7 +1026,7 @@ def build_explainer(source: str, output: str, script: Optional[str] = None,
     w0, w1 = mission_window or detect_mission_window(duration, cuts)
     print(f"🎯 Mission window: {w0}s-{w1}s of {duration:.1f}s")
 
-    script = (script or "").strip() or write_mission_script(game, mission, transcript)
+    script = (script or "").strip() or write_mission_script(game, mission, transcript, variant=script_variant)
     print(f"📝 Script ({len(script.split())} words): {script[:120]}...")
 
     workdir = workdir or tempfile.mkdtemp(prefix="explainer_")

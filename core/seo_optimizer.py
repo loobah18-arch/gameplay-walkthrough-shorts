@@ -70,6 +70,10 @@ GENERIC_SCENE_TITLES = {
     "walkthrough",
     "mission",
     "the mission",
+    "main story",
+    "the main story",
+    "main mission",
+    "story mission",
 }
 
 _BOILERPLATE_RE = re.compile(
