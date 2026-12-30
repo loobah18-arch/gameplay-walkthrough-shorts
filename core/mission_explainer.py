@@ -575,6 +575,11 @@ def write_mission_script(game: str, mission: str, transcript: str, variant: int 
             script = out.strip()
         if len(script.split()) >= 40:
             return script
+    return _fallback_mission_script(game, mission, transcript, variant)
+
+
+def _fallback_mission_script(game: str, mission: str, transcript: str, variant: int = 0) -> str:
+    """Template narration used when no LLM is available."""
     # Fallback template from the transcript's most frequent long words.
     freq = {}
     for tok in re.findall(r"[A-Za-z]{4,}", (transcript or "").upper()):
@@ -612,6 +617,21 @@ def write_mission_script(game: str, mission: str, transcript: str, variant: int 
         "Nobody sees the turn coming until it is too late. In the end, the whole outcome rests on a single call.",
     ][(n // 24) % 4]
     return f"{opener} {mid} {closer}"
+
+
+def pick_script_variant(game: str, mission: str, transcript: str = "",
+                        start_variant: int = 0, history_path: Optional[str] = None) -> int:
+    """First fallback variant whose YouTube title was not already uploaded."""
+    from core.seo_optimizer import build_seo_metadata
+    used = {str(e.get("title") or "").strip().lower() for e in _history_entries(history_path)}
+    for variant in range(start_variant, start_variant + 8):
+        script = _fallback_mission_script(game, mission, transcript, variant)
+        raw = explainer_title(script, game, mission)
+        title = build_seo_metadata(title=raw, game_name=game,
+                                   cutscene_title="main story", transcript=script)["title"]
+        if title.lower() not in used:
+            return variant
+    return start_variant
 
 
 STOPWORDS = {"THE", "A", "AN", "IS", "IT", "TO", "OF", "AND", "OR", "BUT", "IN", "ON", "WITH"}

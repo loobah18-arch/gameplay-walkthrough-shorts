@@ -324,6 +324,27 @@ class TestMissionExplainer(unittest.TestCase):
         self.assertEqual(explainer_title("Too short.", "GTA 6", "the mission"),
                          "A Mission Worth Watching")
 
+    def test_script_variant_skips_titles_already_uploaded(self):
+        import json, tempfile, os
+        from core.mission_explainer import pick_script_variant
+        used_title = "Never take the obvious way through this mission | Detroit #Shorts"
+        script = write_mission_script("Detroit", "the mission", "", variant=0)
+        self.assertEqual(explainer_title(script, "Detroit", "the mission"),
+                         "Never take the obvious way through this mission")
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump([{"title": used_title}], f)
+            path = f.name
+        try:
+            v = pick_script_variant("Detroit", "the mission", "", 0, history_path=path)
+            self.assertNotEqual(v, 0)
+            new_title = explainer_title(
+                write_mission_script("Detroit", "the mission", "", variant=v),
+                "Detroit", "the mission",
+            )
+            self.assertNotEqual(new_title, "Never take the obvious way through this mission")
+        finally:
+            os.unlink(path)
+
 
     def test_humanize_take_end_to_end(self):
         import shutil

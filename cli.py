@@ -1027,10 +1027,11 @@ def cmd_mission_explainer(args):
         args.game = re.sub(r"[_\-]+", " ", re.sub(r"\.[^.]+$", "", drive_video.get("name", "game"))).strip().title() or "Gameplay"
     if str(getattr(args, "mission", "") or "").strip().lower() in ("", "mission", "the mission"):
         args.mission = "main story"
-    variant = 0
-    if drive_video:
-        from core.mission_explainer import _video_use_count
-        variant = _video_use_count(drive_video)
+    from core.mission_explainer import _video_use_count, pick_script_variant
+    variant = pick_script_variant(
+        args.game, args.mission, transcript,
+        _video_use_count(drive_video) if drive_video else 0,
+    )
     out, explainer_script = build_explainer(
         source, args.output, script=script or None, transcript=transcript,
         game=args.game, mission=args.mission, voice=args.voice, mission_window=window,
