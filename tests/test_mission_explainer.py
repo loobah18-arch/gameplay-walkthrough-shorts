@@ -306,9 +306,44 @@ class TestMissionExplainer(unittest.TestCase):
     def test_fallback_script_handles_placeholder_mission(self):
         script = write_mission_script("Cyberpunk 2077", "the mission", "")
         self.assertNotIn("the the mission mission", script.lower())
-        self.assertIn("through this mission", script.lower())
+        self.assertIn("this mission", script.lower())
         script = write_mission_script("Cyberpunk 2077", "the heist", "")
-        self.assertIn("through the heist mission", script.lower())
+        self.assertIn("the heist mission", script.lower())
+
+    def test_fallback_script_and_title_vary_between_runs(self):
+        script = write_mission_script("Gta V", "main story", "", variant=0)
+        self.assertIn("this mission", script.lower())
+        self.assertNotIn("main story mission", script.lower())
+        titles = {
+            explainer_title(write_mission_script("Gta V", "the mission", "", variant=v),
+                            "Gta V", "the mission")
+            for v in range(8)
+        }
+        self.assertEqual(len(titles), 8, titles)
+        self.assertNotIn("the mission", titles)
+        self.assertEqual(explainer_title("Too short.", "GTA 6", "the mission"),
+                         "A Mission Worth Watching")
+
+    def test_script_variant_skips_titles_already_uploaded(self):
+        import json, tempfile, os
+        from core.mission_explainer import pick_script_variant
+        used_title = "Never take the obvious way through this mission | Detroit #Shorts"
+        script = write_mission_script("Detroit", "the mission", "", variant=0)
+        self.assertEqual(explainer_title(script, "Detroit", "the mission"),
+                         "Never take the obvious way through this mission")
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump([{"title": used_title}], f)
+            path = f.name
+        try:
+            v = pick_script_variant("Detroit", "the mission", "", 0, history_path=path)
+            self.assertNotEqual(v, 0)
+            new_title = explainer_title(
+                write_mission_script("Detroit", "the mission", "", variant=v),
+                "Detroit", "the mission",
+            )
+            self.assertNotEqual(new_title, "Never take the obvious way through this mission")
+        finally:
+            os.unlink(path)
 
 
     def test_humanize_take_end_to_end(self):
